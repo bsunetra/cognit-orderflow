@@ -154,6 +154,25 @@ def run_tests():
     )
     assert r.status_code == 200 and b"OCR Applied" in r.data
 
+    # 9. QR Code & Regenerate Link test
+    con = get_db()
+    c_row = con.execute("SELECT id, token FROM clients WHERE business_id = 1 LIMIT 1").fetchone()
+    cid, old_tok = c_row["id"], c_row["token"]
+    con.close()
+    qr_resp = client.get(f"/dashboard/clients/{cid}/qr")
+    assert qr_resp.status_code == 200 and qr_resp.mimetype == "image/png" and len(qr_resp.data) > 200
+
+    r = client.post("/dashboard/clients", data={"action": "regenerate", "client_id": cid}, follow_redirects=True)
+    assert r.status_code == 200 and b"Generated a new private link" in r.data
+    con = get_db()
+    new_tok = con.execute("SELECT token FROM clients WHERE id = ?", (cid,)).fetchone()["token"]
+    assert new_tok != old_tok
+    assert client.get(f"/o/sunetra-exim/{old_tok}").status_code == 404
+    assert client.get(f"/o/sunetra-exim/{new_tok}").status_code == 200
+    with con:
+        con.execute("UPDATE clients SET token = ? WHERE id = ?", (old_tok, cid))
+    con.close()
+
     # Clean up test artifacts & restore original stock
     con = get_db()
     with con:

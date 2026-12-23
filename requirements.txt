@@ -6,3 +6,4 @@ pypdf>=5.0.0
 pymupdf>=1.25.0
 rapidocr-onnxruntime>=1.4.0
 pillow>=10.0.0
+segno>=1.6.1

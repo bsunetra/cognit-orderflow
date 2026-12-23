@@ -3,7 +3,7 @@
 <div class="page-header">
   <div>
     <h1>Clients &amp; Private Ordering Links</h1>
-    <p>Each client gets a unique mobile link you can send directly on regular WhatsApp.</p>
+    <p>Each client gets a unique mobile link &amp; scannable QR code you can share on regular WhatsApp.</p>
   </div>
 </div>
 
@@ -55,7 +55,14 @@
             <div style="display:flex; gap:0.4rem; flex-wrap:wrap;">
               <button type="button" class="btn btn-secondary btn-sm" onclick="copyText('{{ c.order_url }}', 'Client link copied!')">Copy Link</button>
               <a class="btn btn-whatsapp btn-sm" href="{{ c.whatsapp_share_url }}" target="_blank" rel="noopener">WhatsApp</a>
+              <button type="button" class="btn btn-secondary btn-sm"
+                onclick='openQrModal({{ c.id }}, {{ c.name|tojson }}, {{ c.order_url|tojson }})'>QR Code</button>
               <a class="btn btn-secondary btn-sm" href="{{ c.order_url }}" target="_blank" rel="noopener">Preview</a>
+              <form method="post" onsubmit="return confirm('Generate a brand-new link for {{ c.name }}? Their old link will stop working immediately.');">
+                <input type="hidden" name="action" value="regenerate">
+                <input type="hidden" name="client_id" value="{{ c.id }}">
+                <button type="submit" class="btn btn-secondary btn-sm" title="Invalidate old link and generate a new one">↻ Regenerate</button>
+              </form>
               <form method="post" onsubmit="return confirm('Remove client {{ c.name }}? Existing orders stay saved.');">
                 <input type="hidden" name="action" value="delete">
                 <input type="hidden" name="client_id" value="{{ c.id }}">
@@ -72,4 +79,37 @@
     <div style="padding:2rem; text-align:center; color:var(--muted);">No clients added yet. Add your first client above to generate their link.</div>
   {% endif %}
 </div>
+
+<!-- QR Code Modal -->
+<div id="qr-modal" style="display:none; position:fixed; inset:0; background:rgba(15,23,42,0.55); z-index:100; align-items:center; justify-content:center; padding:1rem;" onclick="if(event.target===this) closeQrModal()">
+  <div class="card" style="max-width:380px; width:100%; text-align:center; padding:1.5rem;">
+    <div style="font-size:0.75rem; text-transform:uppercase; letter-spacing:0.06em; color:var(--accent); font-weight:700;">{{ current_business.name }}</div>
+    <h3 id="qr-client-name" style="margin:0.25rem 0 0.75rem;"></h3>
+    <div style="background:#fff; padding:0.75rem; border:1px solid var(--border); border-radius:10px; display:inline-block; margin-bottom:0.75rem;">
+      <img id="qr-img" src="" alt="Client QR Code" style="width:210px; height:210px; display:block;">
+    </div>
+    <div id="qr-url-text" style="font-size:0.76rem; color:var(--muted); word-break:break-all; margin-bottom:1rem;"></div>
+    <div style="display:flex; gap:0.5rem; justify-content:center; flex-wrap:wrap;">
+      <a id="qr-download-btn" class="btn btn-primary btn-sm" href="#">⬇️ Download PNG</a>
+      <button type="button" class="btn btn-secondary btn-sm" onclick="window.print()">🖨️ Print</button>
+      <button type="button" class="btn btn-secondary btn-sm" onclick="closeQrModal()">Close</button>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+function openQrModal(clientId, clientName, orderUrl) {
+  document.getElementById('qr-client-name').textContent = clientName;
+  document.getElementById('qr-url-text').textContent = orderUrl;
+  const qrUrl = `/dashboard/clients/${clientId}/qr?t=${Date.now()}`;
+  document.getElementById('qr-img').src = qrUrl;
+  document.getElementById('qr-download-btn').href = `/dashboard/clients/${clientId}/qr?download=1`;
+  document.getElementById('qr-modal').style.display = 'flex';
+}
+function closeQrModal() {
+  document.getElementById('qr-modal').style.display = 'none';
+}
+</script>
 {% endblock %}

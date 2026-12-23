@@ -1,8 +1,10 @@
 """Cognit OrderFlow — Multi-Tenant B2B Ordering SaaS by Cognit AI."""
 import functools
+import io
 import json
 import os
 import urllib.parse
+import segno
 from flask import (
     Flask,
     abort,
@@ -368,6 +370,15 @@ def clients():
                     flash(f"Added client '{name}' with a private ordering link.", "success")
                 except Exception:
                     flash(f"A client named '{name}' already exists.", "error")
+        elif action == "regenerate":
+            cid = request.form.get("client_id", type=int)
+            new_tok = generate_client_token()
+            with con:
+                con.execute(
+                    "UPDATE clients SET token = ? WHERE id = ? AND business_id = ?",
+                    (new_tok, cid, biz_id),
+                )
+            flash("Generated a new private link. The client's old link is now disabled.", "success")
         elif action == "delete":
             cid = request.form.get("client_id", type=int)
             with con:
@@ -401,6 +412,32 @@ def clients():
         client_list.append(d)
 
     return render_template("clients.html", active_tab="clients", clients=client_list)
+
+
+@app.route("/dashboard/clients/<int:client_id>/qr")
+@login_required
+def client_qr(client_id):
+    con = get_db()
+    c = con.execute(
+        "SELECT name, token FROM clients WHERE id = ? AND business_id = ?",
+        (client_id, g.business["id"]),
+    ).fetchone()
+    con.close()
+    if not c:
+        abort(404)
+    order_url = f"{request.url_root.rstrip('/')}/o/{g.business['slug']}/{c['token']}"
+    qr = segno.make(order_url, error="m")
+    buf = io.BytesIO()
+    qr.save(buf, kind="png", scale=8, border=2, dark="#0f172a")
+    buf.seek(0)
+    as_dl = request.args.get("download") == "1"
+    safe_name = slugify(c["name"])
+    return send_file(
+        buf,
+        mimetype="image/png",
+        as_attachment=as_dl,
+        download_name=f"{g.business['slug']}-{safe_name}-qr.png",
+    )
 
 
 # ---------------------------------------------------------------------------
