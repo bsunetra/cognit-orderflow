@@ -3,13 +3,117 @@
 <div class="page-header">
   <div>
     <h1>Catalog &amp; Live Stock</h1>
-    <p>Update available stock here ({{ products|length }} products). Clients see live stock on their ordering link and orders automatically deduct stock.</p>
+    <p>Add, search, update, or remove stock here ({{ products|length }} products). Clients only see whether each item is <strong>Available</strong> or <strong>Out of Stock</strong>.</p>
   </div>
 </div>
 
-<div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(300px, 1fr)); gap:1rem; margin-bottom:1rem;">
+{% if import_preview is defined and import_preview %}
+<div class="card" style="border-color:var(--accent); border-width:2px; margin-bottom:1.15rem;">
+  <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.75rem; margin-bottom:0.85rem;">
+    <div>
+      <h3 style="margin:0; font-size:1.05rem;">
+        📄 Stock Import Preview — {{ import_filename }}
+        {% if ocr_used %}<span class="badge badge-Confirmed" style="margin-left:0.4rem;">OCR Applied</span>{% endif %}
+      </h3>
+      <p style="margin:0.2rem 0 0; font-size:0.85rem; color:var(--muted);">
+        Matched existing products will <strong>add to current stock</strong> by default (or switch to <strong>Replace Total</strong>). Unmatched items are tagged as <strong>New Product</strong>.
+      </p>
+    </div>
+    <div style="display:flex; gap:0.5rem;">
+      <a href="{{ url_for('products') }}" class="btn btn-secondary btn-sm">Cancel</a>
+      <button type="button" class="btn btn-primary btn-sm" onclick="commitStockImport()">✓ Apply Stock Import</button>
+    </div>
+  </div>
+
+  <div class="table-wrap">
+    <table id="stock-import-table">
+      <thead>
+        <tr>
+          <th>Keep</th>
+          <th>Detection</th>
+          <th>Product Name</th>
+          <th>Current Stock</th>
+          <th>Import Qty</th>
+          <th>Unit</th>
+          <th>Action</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for item in import_preview %}
+        <tr class="{{ 'row-review' if item.status == 'new' }}">
+          <td><input type="checkbox" class="si-keep" checked></td>
+          <td style="white-space:nowrap;">
+            {% if item.status == 'new' %}
+              <span class="badge badge-Pending">New Product</span>
+            {% else %}
+              <span class="badge badge-Dispatched">Existing Match</span>
+            {% endif %}
+          </td>
+          <td>
+            <input type="hidden" class="si-matched-id" value="{{ item.matched_id or '' }}">
+            <input type="hidden" class="si-category" value="{{ item.category }}">
+            <input type="text" class="si-name" value="{{ item.name }}" style="min-width:190px;">
+            {% if item.raw_name != item.name %}
+              <div style="font-size:0.75rem; color:var(--muted); margin-top:0.15rem;">From file: "{{ item.raw_name }}"</div>
+            {% endif %}
+          </td>
+          <td style="white-space:nowrap; color:var(--muted);">
+            {% if item.status == 'existing' %}
+              {{ item.current_stock|int if item.current_stock == item.current_stock|int else item.current_stock }} {{ item.unit }}
+            {% else %}
+              —
+            {% endif %}
+          </td>
+          <td>
+            <input type="number" class="si-qty" value="{{ item.qty|int if item.qty == item.qty|int else item.qty }}" min="0" step="any" style="width:90px; font-weight:700;">
+          </td>
+          <td>
+            <select class="si-unit" style="width:88px;">
+              {% for u in ['kg', 'packs', 'box', 'carton', 'pcs'] %}
+                <option value="{{ u }}" {{ 'selected' if item.unit == u }}>{{ u }}</option>
+              {% endfor %}
+            </select>
+          </td>
+          <td>
+            <select class="si-mode" style="min-width:140px;">
+              {% if item.status == 'existing' %}
+                <option value="add" selected>Add to stock (+)</option>
+                <option value="set">Replace total (=)</option>
+              {% else %}
+                <option value="create" selected>Add as new product</option>
+              {% endif %}
+            </select>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  <form id="commit-stock-form" method="post" style="display:none;">
+    <input type="hidden" name="action" value="commit_stock_import">
+    <input type="hidden" name="import_json" id="import-json">
+  </form>
+</div>
+{% endif %}
+
+<div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(290px, 1fr)); gap:1rem; margin-bottom:1rem;">
   <div class="card" style="margin:0;">
-    <h3 style="margin:0 0 0.85rem; font-size:1rem;">Add Single Product</h3>
+    <h3 style="margin:0 0 0.85rem; font-size:1rem;">📄 Import Stock (PDF / Excel / Image OCR)</h3>
+    <form method="post" enctype="multipart/form-data" style="display:flex; flex-direction:column; gap:0.75rem;">
+      <input type="hidden" name="action" value="parse_stock_file">
+      <label class="field">Upload Supplier Invoice or Stock Sheet
+        <input type="file" name="stock_file" accept=".pdf,.xlsx,.xlsm,.csv,.png,.jpg,.jpeg,.webp" required>
+      </label>
+      <div style="font-size:0.8rem; color:var(--muted);">
+        Supports <strong>Excel (.xlsx)</strong>, <strong>CSV</strong>, <strong>PDF</strong> (including scanned PDFs via OCR), and <strong>Photos</strong>. Automatically detects existing matches vs. new products.
+      </div>
+      <button type="submit" class="btn btn-primary">🔍 Scan &amp; Preview Stock</button>
+    </form>
+  </div>
+
+  <div class="card" style="margin:0;">
+    <h3 style="margin:0 0 0.85rem; font-size:1rem;">➕ Add Single Product</h3>
     <form method="post" style="display:flex; flex-direction:column; gap:0.75rem;">
       <input type="hidden" name="action" value="add">
       <label class="field">Product Name *
@@ -22,7 +126,7 @@
         <label class="field">Initial Stock
           <input type="number" name="stock_qty" min="0" step="any" value="50">
         </label>
-        <label class="field">Default Unit
+        <label class="field">Unit
           <select name="unit">
             {% for u in ['kg', 'packs', 'box', 'carton', 'pcs'] %}
               <option value="{{ u }}" {{ 'selected' if current_business.default_unit == u }}>{{ u }}</option>
@@ -30,16 +134,16 @@
           </select>
         </label>
       </div>
-      <button type="submit" class="btn btn-primary">+ Add Product</button>
+      <button type="submit" class="btn btn-secondary">+ Add Product</button>
     </form>
   </div>
 
   <div class="card" style="margin:0;">
-    <h3 style="margin:0 0 0.85rem; font-size:1rem;">Bulk Import Products</h3>
+    <h3 style="margin:0 0 0.85rem; font-size:1rem;">📋 Bulk Paste Products</h3>
     <form method="post" style="display:flex; flex-direction:column; gap:0.75rem;">
       <input type="hidden" name="action" value="bulk">
-      <label class="field">Paste one product name per line (no quantities needed)
-        <textarea name="bulk_text" rows="3" placeholder="Chicken Patty&#10;French Fries&#10;Cheese Corn Bites"></textarea>
+      <label class="field">Paste one product name per line
+        <textarea name="bulk_text" rows="2" placeholder="Chicken Patty&#10;French Fries"></textarea>
       </label>
       <div style="display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1fr); gap:0.65rem;">
         <label class="field">Category
@@ -48,7 +152,7 @@
         <label class="field">Initial Stock
           <input type="number" name="bulk_stock" min="0" step="any" value="50">
         </label>
-        <label class="field">Default Unit
+        <label class="field">Unit
           <select name="bulk_unit">
             {% for u in ['kg', 'packs', 'box', 'carton', 'pcs'] %}
               <option value="{{ u }}" {{ 'selected' if current_business.default_unit == u }}>{{ u }}</option>
@@ -66,21 +170,25 @@
   <form id="stock-form" method="post">
     <input type="hidden" name="action" value="save_stock">
     <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.75rem; padding:1rem 1.25rem; border-bottom:1px solid var(--border); background:var(--surface-alt);">
-      <div>
-        <strong>Live Inventory</strong>
-        <span style="color:var(--muted); font-size:0.84rem; margin-left:0.4rem;">Edit numbers below and click Save Stock Updates</span>
+      <div style="display:flex; gap:0.55rem; align-items:center; flex-wrap:wrap; flex:1; min-width:240px;">
+        <input type="search" id="stock-search" placeholder="🔍 Search inserted products to update stock..." oninput="filterStockTable()" style="max-width:340px; background:#fff;">
+        <select id="stock-status-filter" onchange="filterStockTable()" style="width:auto; background:#fff;">
+          <option value="all">All Stock Status</option>
+          <option value="in">In Stock</option>
+          <option value="low">Low Stock (≤ 5)</option>
+          <option value="out">Out of Stock (0)</option>
+        </select>
       </div>
       <button type="submit" class="btn btn-primary btn-sm">💾 Save All Stock Updates</button>
     </div>
     <div class="table-wrap">
-      <table>
+      <table id="inventory-table">
         <thead>
           <tr>
             <th>Product Name</th>
             <th>Category</th>
-            <th>Available Stock</th>
-            <th>Stock Status</th>
-            <th>Visibility</th>
+            <th>Total Stock (Admin Only)</th>
+            <th>Client Sees</th>
             <th>Actions</th>
           </tr>
         </thead>
@@ -88,7 +196,8 @@
           {% for p in products %}
           {% set sq = p.stock_qty or 0 %}
           {% set sq_disp = sq|int if sq == sq|int else sq %}
-          <tr style="{{ 'opacity:0.55;' if not p.active }}">
+          {% set st_key = 'out' if sq <= 0 else ('low' if sq <= 5 else 'in') %}
+          <tr class="inv-row" data-name="{{ p.name|lower }}" data-status="{{ st_key }}" style="{{ 'opacity:0.55;' if not p.active }}">
             <td><strong>{{ p.name }}</strong></td>
             <td>
               {% if p.category.lower() == 'veg' %}
@@ -100,29 +209,29 @@
               {% endif %}
             </td>
             <td>
-              <div style="display:flex; align-items:center; gap:0.4rem;">
-                <input type="number" name="stock_{{ p.id }}" value="{{ sq_disp }}" min="0" step="any" style="width:92px; padding:0.35rem 0.5rem; font-weight:700;">
-                <span style="font-size:0.84rem; color:var(--muted);">{{ p.unit }}</span>
+              <div style="display:flex; align-items:center; gap:0.3rem; flex-wrap:nowrap;">
+                <button type="button" class="step-btn" style="width:30px; height:30px; font-size:0.95rem;" onclick="adjustAdminStock({{ p.id }}, -5)" title="Remove 5">−5</button>
+                <input type="number" id="stock_{{ p.id }}" name="stock_{{ p.id }}" value="{{ sq_disp }}" min="0" step="any" style="width:84px; padding:0.35rem 0.45rem; font-weight:700; text-align:center;">
+                <button type="button" class="step-btn" style="width:30px; height:30px; font-size:0.95rem;" onclick="adjustAdminStock({{ p.id }}, 5)" title="Add 5">+5</button>
+                <span style="font-size:0.84rem; color:var(--muted); margin-left:0.2rem;">{{ p.unit }}</span>
               </div>
             </td>
             <td>
-              {% if sq <= 0 %}
+              {% if not p.active %}
+                <span class="badge badge-muted">Hidden</span>
+              {% elif sq <= 0 %}
                 <span class="badge badge-Cancelled">Out of Stock</span>
-              {% elif sq <= 5 %}
-                <span class="badge badge-Pending">Low Stock</span>
               {% else %}
-                <span class="badge badge-Dispatched">In Stock</span>
+                <span class="badge badge-Dispatched">Available</span>
+                {% if sq <= 5 %}
+                  <span class="badge badge-Pending" style="margin-left:0.25rem;">Low</span>
+                {% endif %}
               {% endif %}
-            </td>
-            <td>
-              <span class="badge {{ 'badge-Confirmed' if p.active else 'badge-muted' }}">
-                {{ 'Visible' if p.active else 'Hidden' }}
-              </span>
             </td>
             <td>
               <div style="display:flex; gap:0.4rem;">
                 <button type="button" class="btn btn-secondary btn-sm" onclick="submitRowAction('toggle', {{ p.id }})">{{ 'Hide' if p.active else 'Show' }}</button>
-                <button type="button" class="btn btn-danger btn-sm" onclick="if(confirm('Delete {{ p.name }}?')) submitRowAction('delete', {{ p.id }})">Delete</button>
+                <button type="button" class="btn btn-danger btn-sm" onclick="if(confirm('Remove {{ p.name }} from catalog?')) submitRowAction('delete', {{ p.id }})">Remove</button>
               </div>
             </td>
           </tr>
@@ -140,7 +249,7 @@
     <input type="hidden" name="product_id" id="row-action-pid">
   </form>
   {% else %}
-    <div style="padding:2rem; text-align:center; color:var(--muted);">Your catalog is empty. Add products above so clients can view stock and order!</div>
+    <div style="padding:2rem; text-align:center; color:var(--muted);">Your catalog is empty. Add products or import a PDF/Excel stock sheet above!</div>
   {% endif %}
 </div>
 {% endblock %}
@@ -151,6 +260,40 @@ function submitRowAction(action, pid) {
   document.getElementById('row-action-type').value = action;
   document.getElementById('row-action-pid').value = pid;
   document.getElementById('row-action-form').submit();
+}
+
+function adjustAdminStock(pid, delta) {
+  const inp = document.getElementById('stock_' + pid);
+  const cur = parseFloat(inp.value || '0') || 0;
+  const next = Math.max(0, cur + delta);
+  inp.value = Number.isInteger(next) ? next : next.toFixed(1);
+}
+
+function filterStockTable() {
+  const q = document.getElementById('stock-search').value.trim().toLowerCase();
+  const st = document.getElementById('stock-status-filter').value;
+  document.querySelectorAll('#inventory-table tbody tr.inv-row').forEach(tr => {
+    const matchName = !q || tr.dataset.name.includes(q);
+    const matchStatus = st === 'all' || tr.dataset.status === st;
+    tr.style.display = (matchName && matchStatus) ? '' : 'none';
+  });
+}
+
+function commitStockImport() {
+  const rows = [];
+  document.querySelectorAll('#stock-import-table tbody tr').forEach(tr => {
+    rows.push({
+      include: tr.querySelector('.si-keep').checked,
+      matched_id: tr.querySelector('.si-matched-id').value || null,
+      name: tr.querySelector('.si-name').value.trim(),
+      category: tr.querySelector('.si-category').value,
+      qty: parseFloat(tr.querySelector('.si-qty').value || '0') || 0,
+      unit: tr.querySelector('.si-unit').value,
+      mode: tr.querySelector('.si-mode').value
+    });
+  });
+  document.getElementById('import-json').value = JSON.stringify(rows);
+  document.getElementById('commit-stock-form').submit();
 }
 </script>
 {% endblock %}

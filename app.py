@@ -30,6 +30,7 @@ from db import (
     today_iso,
 )
 from excel_export import build_orders_workbook
+from stock_importer import extract_stock_items
 from whatsapp_parser import parse_whatsapp_text
 
 app = Flask(__name__)
@@ -469,6 +470,96 @@ def products():
                         )
                         updated += 1
             flash(f"Updated stock levels for {updated} product(s).", "success")
+        elif action == "parse_stock_file":
+            uploaded = request.files.get("stock_file")
+            if not uploaded or not uploaded.filename:
+                flash("Please choose a PDF, Excel (.xlsx), CSV, or image file.", "error")
+            else:
+                existing_rows = [
+                    dict(r)
+                    for r in con.execute(
+                        "SELECT id, name, category, unit, stock_qty FROM products WHERE business_id = ?",
+                        (biz_id,),
+                    ).fetchall()
+                ]
+                parsed_res = extract_stock_items(
+                    uploaded.read(),
+                    uploaded.filename,
+                    existing_rows,
+                    default_unit=g.business["default_unit"] or "kg",
+                )
+                for w in parsed_res["warnings"]:
+                    flash(w, "warning")
+                if not parsed_res["items"]:
+                    flash("No product & quantity rows were detected in that file.", "warning")
+                else:
+                    product_rows = con.execute(
+                        "SELECT * FROM products WHERE business_id = ? ORDER BY active DESC, sort_order, name",
+                        (biz_id,),
+                    ).fetchall()
+                    con.close()
+                    return render_template(
+                        "products.html",
+                        active_tab="products",
+                        products=product_rows,
+                        import_preview=parsed_res["items"],
+                        import_filename=uploaded.filename,
+                        ocr_used=parsed_res["ocr_used"],
+                    )
+        elif action == "commit_stock_import":
+            payload = request.form.get("import_json", "[]")
+            try:
+                items = json.loads(payload)
+            except json.JSONDecodeError:
+                items = []
+            added_new = 0
+            updated_existing = 0
+            with con:
+                for it in items:
+                    if not it.get("include", True):
+                        continue
+                    mode = it.get("mode", "add")
+                    name = (it.get("name") or "").strip()
+                    unit = (it.get("unit") or g.business["default_unit"] or "kg").strip()
+                    category = (it.get("category") or "General").strip() or "General"
+                    try:
+                        qty = max(0.0, float(it.get("qty") or 0))
+                    except (TypeError, ValueError):
+                        continue
+                    matched_id = it.get("matched_id")
+                    if matched_id and mode in ("add", "set"):
+                        if mode == "add":
+                            con.execute(
+                                "UPDATE products SET stock_qty = stock_qty + ?, active = 1 WHERE id = ? AND business_id = ?",
+                                (qty, int(matched_id), biz_id),
+                            )
+                        else:
+                            con.execute(
+                                "UPDATE products SET stock_qty = ?, active = 1 WHERE id = ? AND business_id = ?",
+                                (qty, int(matched_id), biz_id),
+                            )
+                        updated_existing += 1
+                    elif name:
+                        existing = con.execute(
+                            "SELECT id FROM products WHERE business_id = ? AND LOWER(name) = LOWER(?)",
+                            (biz_id, name),
+                        ).fetchone()
+                        if existing:
+                            con.execute(
+                                "UPDATE products SET stock_qty = stock_qty + ?, active = 1 WHERE id = ?",
+                                (qty, existing["id"]),
+                            )
+                            updated_existing += 1
+                        else:
+                            con.execute(
+                                "INSERT INTO products (business_id, name, category, unit, stock_qty, track_stock, active) VALUES (?, ?, ?, ?, ?, 1, 1)",
+                                (biz_id, name, category, unit, qty),
+                            )
+                            added_new += 1
+            flash(
+                f"Stock import applied: {updated_existing} existing product(s) updated, {added_new} new product(s) added.",
+                "success",
+            )
         elif action == "toggle":
             pid = request.form.get("product_id", type=int)
             with con:
@@ -673,13 +764,17 @@ def client_portal(slug, token):
                         "SELECT stock_qty, track_stock, unit FROM products WHERE id = ?", (pid,)
                     ).fetchone()
                     if prow and prow["track_stock"] and qval > float(prow["stock_qty"] or 0):
-                        avail = int(prow["stock_qty"]) if float(prow["stock_qty"]).is_integer() else prow["stock_qty"]
-                        stock_errors.append(f"{pname} (only {avail} {prow['unit']} available)")
+                        stock_errors.append(pname)
 
                 if stock_errors:
                     if edit_order_id:
                         deduct_order_stock(con, edit_order_id)
-                    error_msg = ("Insufficient stock for: " + ", ".join(stock_errors), "error")
+                    error_msg = (
+                        "Requested quantity is currently unavailable for: "
+                        + ", ".join(stock_errors)
+                        + ". Please reduce the quantity or contact us.",
+                        "error",
+                    )
                 elif edit_order_id:
                     con.execute("UPDATE orders SET notes = ? WHERE id = ?", (notes, edit_order_id))
                     con.execute("DELETE FROM order_items WHERE order_id = ?", (edit_order_id,))

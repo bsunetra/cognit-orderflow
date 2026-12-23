@@ -74,19 +74,15 @@
 
               {% if out_of_stock %}
                 <span class="badge badge-Cancelled">Out of Stock</span>
-              {% elif p.track_stock and sq <= 5 %}
-                <span class="badge badge-Pending">Low Stock: {{ sq_disp }} {{ p.unit }} left</span>
-              {% elif p.track_stock %}
-                <span class="badge badge-Dispatched">Available: {{ sq_disp }} {{ p.unit }}</span>
               {% else %}
-                <span>{{ p.unit }}</span>
+                <span class="badge badge-Dispatched">Available</span>
               {% endif %}
             </div>
           </div>
           <div class="stepper">
-            <button type="button" class="step-btn" onclick="stepQty({{ p.id }}, -1, {{ sq if p.track_stock else 9999 }})" aria-label="Decrease" {{ 'disabled' if out_of_stock }}>−</button>
-            <input type="number" class="qty-input" id="qty_{{ p.id }}" name="qty_{{ p.id }}" min="0" max="{{ sq_disp if p.track_stock else 9999 }}" step="any" inputmode="decimal" placeholder="0" oninput="updateSummary()" {{ 'disabled' if out_of_stock }}>
-            <button type="button" class="step-btn" onclick="stepQty({{ p.id }}, 1, {{ sq if p.track_stock else 9999 }})" aria-label="Increase" {{ 'disabled' if out_of_stock }}>+</button>
+            <button type="button" class="step-btn" onclick="stepQty({{ p.id }}, -1)" aria-label="Decrease" {{ 'disabled' if out_of_stock }}>−</button>
+            <input type="number" class="qty-input" id="qty_{{ p.id }}" name="qty_{{ p.id }}" min="0" max="9999" step="any" inputmode="decimal" placeholder="0" oninput="updateSummary()" {{ 'disabled' if out_of_stock }}>
+            <button type="button" class="step-btn" onclick="stepQty({{ p.id }}, 1)" aria-label="Increase" {{ 'disabled' if out_of_stock }}>+</button>
             <select class="unit-select" id="unit_{{ p.id }}" name="unit_{{ p.id }}" aria-label="Unit" {{ 'disabled' if out_of_stock }}>
               {% set default_u = p.unit or biz.default_unit or 'kg' %}
               {% set unit_opts = ['kg', 'packs', 'box', 'carton', 'pcs'] %}
@@ -159,12 +155,11 @@
       document.getElementById('repeat-btn').style.display = 'inline-flex';
     }
 
-    function stepQty(pid, delta, maxStock) {
+    function stepQty(pid, delta) {
       const el = document.getElementById('qty_' + pid);
       if (el.disabled) return;
-      const limit = (typeof maxStock === 'number' && !isNaN(maxStock)) ? maxStock : 9999;
       const cur = parseFloat(el.value || '0') || 0;
-      const next = Math.max(0, Math.min(limit, cur + delta));
+      const next = Math.max(0, Math.min(9999, cur + delta));
       el.value = next > 0 ? (Number.isInteger(next) ? next : next.toFixed(1)) : '';
       updateSummary();
     }

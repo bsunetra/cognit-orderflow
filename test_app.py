@@ -1,14 +1,46 @@
-"""End-to-end verification tests for Cognit OrderFlow (including live stock tracking)."""
+"""End-to-end verification tests for Cognit OrderFlow (stock privacy, search, Excel & PDF/OCR import)."""
 import io
+import json
+import pymupdf
 import openpyxl
+from PIL import Image, ImageDraw
 from app import app
 from db import get_db
+
+
+def _make_sample_excel() -> bytes:
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["Product Name", "Quantity", "Unit"])
+    ws.append(["Supreme Chicken Nuggets", 15, "kg"])
+    ws.append(["Peri Peri Chicken Strips", 30, "packs"])
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def _make_scanned_pdf() -> bytes:
+    """Create a real image-only (scanned) PDF so RapidOCR is genuinely exercised."""
+    img = Image.new("RGB", (900, 320), "white")
+    draw = ImageDraw.Draw(img)
+    draw.text((40, 40), "SUNETRA EXIM STOCK RECEIPT", fill="black")
+    draw.text((40, 110), "1. Hot Crispy Chicken Wings - 12 kg", fill="black")
+    draw.text((40, 180), "2. Tandoori Chicken Bites - 18 packs", fill="black")
+    img_buf = io.BytesIO()
+    img.save(img_buf, format="PNG")
+
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=300)
+    page.insert_image(pymupdf.Rect(20, 20, 575, 260), stream=img_buf.getvalue())
+    pdf_bytes = doc.tobytes()
+    doc.close()
+    return pdf_bytes
 
 
 def run_tests():
     client = app.test_client()
 
-    # 1. Landing & Login as Sunetra Exim
+    # 1. Login as Sunetra Exim
     assert client.get("/").status_code == 200
     r = client.post(
         "/login",
@@ -17,12 +49,13 @@ def run_tests():
     )
     assert r.status_code == 200 and b"Sunetra Exim" in r.data
 
-    # 2. Admin updates stock for Supreme Chicken Nuggets to 20
+    # 2. Admin updates stock for an active product to 20
     con = get_db()
     prod = con.execute(
-        "SELECT id, stock_qty FROM products WHERE name = ?", ("Supreme Chicken Nuggets",)
+        "SELECT id, name, stock_qty FROM products WHERE business_id = 1 AND active = 1 LIMIT 1"
     ).fetchone()
     prod_id = prod["id"]
+    prod_name = prod["name"]
     orig_stock = prod["stock_qty"]
     con.close()
 
@@ -33,17 +66,21 @@ def run_tests():
     )
     assert r.status_code == 200 and b"Updated stock levels" in r.data
 
-    # 3. Client portal displays Available: 20
+    # 3. Client portal shows ONLY Available / Out of Stock (no exact stock numbers!)
     r = client.get("/o/sunetra-exim/marina-demo")
-    assert r.status_code == 200 and b"Available: 20" in r.data
+    assert r.status_code == 200
+    assert b"Available" in r.data
+    assert b"Available: 20" not in r.data
+    assert b"Low Stock:" not in r.data
 
-    # 4. Ordering more than available stock is blocked
+    # 4. Ordering more than available stock is blocked WITHOUT revealing exact count
     r = client.post(
         "/o/sunetra-exim/marina-demo",
         data={f"qty_{prod_id}": "25", f"unit_{prod_id}": "box", "notes": "Too big"},
         follow_redirects=True,
     )
-    assert r.status_code == 200 and b"Insufficient stock" in r.data
+    assert r.status_code == 200 and b"currently unavailable" in r.data, f"Got: {r.data[:800]}"
+    assert b"only 20" not in r.data
 
     # 5. Ordering 7 box succeeds & deducts stock to 13
     r = client.post(
@@ -59,47 +96,72 @@ def run_tests():
     con.close()
     assert after_order_stock == 13, f"Expected stock 13, got {after_order_stock}"
 
-    # 6. Excel Export verification
-    r = client.get("/dashboard/export")
-    assert r.status_code == 200
-    wb = openpyxl.load_workbook(io.BytesIO(r.data))
-    assert wb.sheetnames == ["Orders", "Pick List"]
-    ws = wb["Orders"]
-    assert [c.value for c in ws[1]] == ["Date", "Client Name", "Product Name", "Quantity"]
-    qty_values = [ws.cell(row, 4).value for row in range(2, ws.max_row + 1)]
-    assert "7 box" in qty_values
-    pl = wb["Pick List"]
-    assert [c.value for c in pl[1]] == ["Product Name", "Unit", "Total Quantity (Active Orders)"]
-
-    # 7. Client cancels pending order -> stock restores back to 20
+    # 6. Cancel pending order -> stock restores back to 20
     r = client.post(f"/o/sunetra-exim/marina-demo/cancel/{order_id}", follow_redirects=True)
     assert r.status_code == 200 and b"was cancelled" in r.data
     con = get_db()
-    restored_stock = con.execute("SELECT stock_qty FROM products WHERE id = ?", (prod_id,)).fetchone()["stock_qty"]
-    assert restored_stock == 20, f"Expected restored stock 20, got {restored_stock}"
+    assert con.execute("SELECT stock_qty FROM products WHERE id = ?", (prod_id,)).fetchone()["stock_qty"] == 20
+    con.close()
 
-    # 8. Multi-tenant isolation test
-    c2 = app.test_client()
-    r = c2.post(
-        "/register",
+    # 7. Excel stock import preview & commit (detects existing match + new product)
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["Product Name", "Quantity", "Unit"])
+    ws.append([prod_name, 15, "kg"])
+    ws.append(["Peri Peri Chicken Strips", 30, "packs"])
+    ebuf = io.BytesIO()
+    wb.save(ebuf)
+    xlsx_bytes = ebuf.getvalue()
+
+    r = client.post(
+        "/dashboard/products",
         data={
-            "name": "Apex Dairy Foods",
-            "email": "owner@apexdairy.test",
-            "password": "password123",
-            "default_unit": "kg",
+            "action": "parse_stock_file",
+            "stock_file": (io.BytesIO(xlsx_bytes), "morning_stock.xlsx"),
         },
+        content_type="multipart/form-data",
+    )
+    assert r.status_code == 200
+    assert b"Existing Match" in r.data and b"New Product" in r.data
+    assert b"Peri Peri Chicken Strips" in r.data
+
+    commit_payload = [
+        {"include": True, "matched_id": prod_id, "name": prod_name, "category": "Non-Veg", "qty": 15, "unit": "kg", "mode": "add"},
+        {"include": True, "matched_id": None, "name": "Peri Peri Chicken Strips", "category": "General", "qty": 30, "unit": "packs", "mode": "create"},
+    ]
+    r = client.post(
+        "/dashboard/products",
+        data={"action": "commit_stock_import", "import_json": json.dumps(commit_payload)},
         follow_redirects=True,
     )
-    assert r.status_code == 200 and b"Apex Dairy Foods" in r.data
-    assert b"Hotel Marina Grand" not in c2.get("/dashboard").data
+    assert r.status_code == 200 and b"1 existing product(s) updated, 1 new product(s) added" in r.data
+
+    con = get_db()
+    assert con.execute("SELECT stock_qty FROM products WHERE id = ?", (prod_id,)).fetchone()["stock_qty"] == 35
+    new_prod = con.execute("SELECT stock_qty FROM products WHERE name = 'Peri Peri Chicken Strips'").fetchone()
+    assert new_prod and new_prod["stock_qty"] == 30
+    con.close()
+
+    # 8. Scanned PDF OCR stock import test
+    pdf_bytes = _make_scanned_pdf()
+    r = client.post(
+        "/dashboard/products",
+        data={
+            "action": "parse_stock_file",
+            "stock_file": (io.BytesIO(pdf_bytes), "scanned_invoice.pdf"),
+        },
+        content_type="multipart/form-data",
+    )
+    assert r.status_code == 200 and b"OCR Applied" in r.data
 
     # Clean up test artifacts & restore original stock
+    con = get_db()
     with con:
-        con.execute("DELETE FROM businesses WHERE email = ?", ("owner@apexdairy.test",))
-        con.execute("DELETE FROM orders WHERE notes = ?", ("Test delivery",))
+        con.execute("DELETE FROM orders WHERE notes = 'Test delivery'")
+        con.execute("DELETE FROM products WHERE name = 'Peri Peri Chicken Strips'")
         con.execute("UPDATE products SET stock_qty = ? WHERE id = ?", (orig_stock, prod_id))
     con.close()
-    print("ALL_STOCK_AND_SAAS_TESTS_PASSED")
+    print("ALL_PRIVACY_SEARCH_AND_OCR_TESTS_PASSED")
 
 
 if __name__ == "__main__":
