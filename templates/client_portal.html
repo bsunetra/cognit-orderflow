@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ biz.name }} — Order Portal</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  {% if biz.accent_color %}
+  <style>:root { --accent: {{ biz.accent_color }}; }</style>
+  {% endif %}
+</head>
+<body class="portal-body">
+  <header class="portal-header">
+    <div class="portal-inner">
+      <div style="font-size:0.72rem; text-transform:uppercase; letter-spacing:0.08em; color:#5eead4; font-weight:700;">Powered by Cognit OrderFlow</div>
+      <h1>{{ biz.name }}</h1>
+      <div class="client-tag">Ordering for <strong>{{ client.name }}</strong></div>
+    </div>
+  </header>
+
+  <main class="portal-inner" style="padding-top:1rem;">
+    {% with messages = get_flashed_messages(with_categories=true) %}
+      {% if messages %}
+        <div class="flashes">
+          {% for cat, msg in messages %}
+            <div class="flash flash-{{ cat }}">{{ msg }}</div>
+          {% endfor %}
+        </div>
+      {% endif %}
+    {% endwith %}
+
+    <div id="edit-banner" class="flash flash-info" style="display:none; justify-content:space-between; align-items:center;">
+      <span id="edit-banner-text">Editing Pending Order</span>
+      <button type="button" class="btn btn-secondary btn-sm" onclick="cancelEditMode()">Cancel Edit</button>
+    </div>
+
+    <div class="portal-controls">
+      <input type="search" id="search-box" placeholder="Search products..." oninput="filterProducts()">
+      <button type="button" id="repeat-btn" class="btn btn-secondary btn-sm" onclick="repeatLastOrder()" style="display:none;">↻ Repeat Last Order</button>
+      <button type="button" class="btn btn-secondary btn-sm" onclick="clearCart()">Clear</button>
+    </div>
+
+    {% if categories|length > 1 %}
+    <div class="cat-pills">
+      <button type="button" class="cat-pill active" onclick="setCategory('All', this)">All ({{ products|length }})</button>
+      {% for cat in categories %}
+        <button type="button" class="cat-pill" onclick="setCategory('{{ cat }}', this)">{{ cat }}</button>
+      {% endfor %}
+    </div>
+    {% endif %}
+
+    <form id="order-form" method="post">
+      <input type="hidden" name="edit_order_id" id="edit-order-id" value="">
+
+      <div id="product-list">
+        {% for p in products %}
+        {% set sq = p.stock_qty or 0 %}
+        {% set sq_disp = sq|int if sq == sq|int else sq %}
+        {% set out_of_stock = (p.track_stock and sq <= 0) %}
+        <div class="product-row" data-name="{{ p.name|lower }}" data-cat="{{ p.category }}" data-pid="{{ p.id }}" style="{{ 'opacity:0.6;' if out_of_stock }}">
+          <div class="product-info">
+            <div class="product-title">{{ p.name }}</div>
+            <div class="product-meta">
+              {% if p.category.lower() == 'veg' %}
+                <span class="badge badge-veg">Veg</span>
+              {% elif p.category.lower() in ('non-veg', 'nonveg') %}
+                <span class="badge badge-nonveg">Non-Veg</span>
+              {% else %}
+                <span class="badge badge-cat">{{ p.category }}</span>
+              {% endif %}
+
+              {% if out_of_stock %}
+                <span class="badge badge-Cancelled">Out of Stock</span>
+              {% elif p.track_stock and sq <= 5 %}
+                <span class="badge badge-Pending">Low Stock: {{ sq_disp }} {{ p.unit }} left</span>
+              {% elif p.track_stock %}
+                <span class="badge badge-Dispatched">Available: {{ sq_disp }} {{ p.unit }}</span>
+              {% else %}
+                <span>{{ p.unit }}</span>
+              {% endif %}
+            </div>
+          </div>
+          <div class="stepper">
+            <button type="button" class="step-btn" onclick="stepQty({{ p.id }}, -1, {{ sq if p.track_stock else 9999 }})" aria-label="Decrease" {{ 'disabled' if out_of_stock }}>−</button>
+            <input type="number" class="qty-input" id="qty_{{ p.id }}" name="qty_{{ p.id }}" min="0" max="{{ sq_disp if p.track_stock else 9999 }}" step="any" inputmode="decimal" placeholder="0" oninput="updateSummary()" {{ 'disabled' if out_of_stock }}>
+            <button type="button" class="step-btn" onclick="stepQty({{ p.id }}, 1, {{ sq if p.track_stock else 9999 }})" aria-label="Increase" {{ 'disabled' if out_of_stock }}>+</button>
+            <select class="unit-select" id="unit_{{ p.id }}" name="unit_{{ p.id }}" aria-label="Unit" {{ 'disabled' if out_of_stock }}>
+              {% set default_u = p.unit or biz.default_unit or 'kg' %}
+              {% set unit_opts = ['kg', 'packs', 'box', 'carton', 'pcs'] %}
+              {% if default_u not in unit_opts %}
+                <option value="{{ default_u }}" selected>{{ default_u }}</option>
+              {% endif %}
+              {% for u in unit_opts %}
+                <option value="{{ u }}" {{ 'selected' if default_u == u }}>{{ u }}</option>
+              {% endfor %}
+            </select>
+          </div>
+        </div>
+        {% endfor %}
+      </div>
+
+      <div class="card" style="margin-top:1rem;">
+        <label class="field">Delivery Note (optional)
+          <input name="notes" id="order-notes" placeholder="e.g., Deliver before 9 AM, call on arrival">
+        </label>
+      </div>
+
+      <div class="sticky-cart">
+        <div class="sticky-cart-inner">
+          <div>
+            <div id="cart-summary" style="font-weight:700; font-size:0.95rem;">0 items selected</div>
+            <div style="font-size:0.78rem; color:var(--muted);">Enter quantities above to place order</div>
+          </div>
+          <button type="submit" id="submit-order-btn" class="btn btn-primary" disabled>Place Order</button>
+        </div>
+      </div>
+    </form>
+
+    {% if recent_orders %}
+    <section style="margin-top:1.75rem;">
+      <h2 style="font-size:1.1rem; margin:0 0 0.75rem;">Your Recent Orders</h2>
+      {% for o in recent_orders %}
+      <div class="card" style="padding:1rem; margin-bottom:0.7rem;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; margin-bottom:0.45rem;">
+          <div>
+            <strong>Order #{{ o.id }}</strong> · <span style="color:var(--muted); font-size:0.86rem;">{{ format_date_dmy(o.order_date) }}</span>
+          </div>
+          <span class="badge badge-{{ o.status }}">{{ o.status }}</span>
+        </div>
+        <ul style="margin:0 0 0.6rem; padding-left:1.15rem; font-size:0.86rem; color:var(--text);">
+          {% for it in o['items'] %}
+            <li>{{ it.product_name }} × <strong>{{ it.quantity_text }}</strong></li>
+          {% endfor %}
+        </ul>
+        {% if o.notes %}<div style="font-size:0.8rem; color:var(--muted); margin-bottom:0.55rem;">📝 {{ o.notes }}</div>{% endif %}
+        {% if o.status == 'Pending' %}
+        <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
+          <button type="button" class="btn btn-secondary btn-sm"
+            onclick='loadOrderForEdit({{ o.id }}, {{ o.notes|tojson }}, {{ o["items"]|tojson }})'>Edit Order</button>
+          <form method="post" action="{{ url_for('client_cancel_order', slug=biz.slug, token=client.token, order_id=o.id) }}" onsubmit="return confirm('Cancel Order #{{ o.id }}?');">
+            <button type="submit" class="btn btn-danger btn-sm">Cancel Order</button>
+          </form>
+        </div>
+        {% endif %}
+      </div>
+      {% endfor %}
+    </section>
+    {% endif %}
+  </main>
+
+  <script>
+    const LAST_ORDER = {{ last_order_json | safe }};
+    let activeCategory = 'All';
+
+    if (Object.keys(LAST_ORDER).length > 0) {
+      document.getElementById('repeat-btn').style.display = 'inline-flex';
+    }
+
+    function stepQty(pid, delta, maxStock) {
+      const el = document.getElementById('qty_' + pid);
+      if (el.disabled) return;
+      const limit = (typeof maxStock === 'number' && !isNaN(maxStock)) ? maxStock : 9999;
+      const cur = parseFloat(el.value || '0') || 0;
+      const next = Math.max(0, Math.min(limit, cur + delta));
+      el.value = next > 0 ? (Number.isInteger(next) ? next : next.toFixed(1)) : '';
+      updateSummary();
+    }
+
+    function updateSummary() {
+      let itemCount = 0;
+      let totalQty = 0;
+      document.querySelectorAll('.product-row').forEach(row => {
+        const inp = row.querySelector('.qty-input');
+        const val = parseFloat(inp.value || '0') || 0;
+        row.classList.toggle('has-qty', val > 0);
+        if (val > 0) {
+          itemCount++;
+          totalQty += val;
+        }
+      });
+      const summary = document.getElementById('cart-summary');
+      const btn = document.getElementById('submit-order-btn');
+      if (itemCount === 0) {
+        summary.textContent = '0 items selected';
+        btn.disabled = true;
+      } else {
+        const totalDisp = Number.isInteger(totalQty) ? totalQty : totalQty.toFixed(1);
+        summary.textContent = `${itemCount} product${itemCount > 1 ? 's' : ''} · ${totalDisp} total units`;
+        btn.disabled = false;
+      }
+    }
+
+    function setCategory(cat, btn) {
+      activeCategory = cat;
+      document.querySelectorAll('.cat-pill').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      filterProducts();
+    }
+
+    function filterProducts() {
+      const q = document.getElementById('search-box').value.trim().toLowerCase();
+      document.querySelectorAll('.product-row').forEach(row => {
+        const matchName = !q || row.dataset.name.includes(q);
+        const matchCat = activeCategory === 'All' || row.dataset.cat === activeCategory;
+        row.style.display = (matchName && matchCat) ? 'flex' : 'none';
+      });
+    }
+
+    function clearCart() {
+      document.querySelectorAll('.qty-input').forEach(i => i.value = '');
+      updateSummary();
+    }
+
+    function setUnitIfExists(pid, unit) {
+      if (!unit) return;
+      const sel = document.getElementById('unit_' + pid);
+      if (!sel) return;
+      for (const opt of sel.options) {
+        if (opt.value.toLowerCase() === unit.toLowerCase()) {
+          sel.value = opt.value;
+          return;
+        }
+      }
+    }
+
+    function repeatLastOrder() {
+      clearCart();
+      for (const [pid, info] of Object.entries(LAST_ORDER)) {
+        const el = document.getElementById('qty_' + pid);
+        if (el) el.value = info.qty;
+        setUnitIfExists(pid, info.unit);
+      }
+      updateSummary();
+    }
+
+    function loadOrderForEdit(orderId, notes, items) {
+      clearCart();
+      items.forEach(it => {
+        if (it.product_id && it.quantity_num) {
+          const el = document.getElementById('qty_' + it.product_id);
+          if (el) el.value = it.quantity_num;
+          const parts = (it.quantity_text || '').split(' ');
+          if (parts.length > 1) setUnitIfExists(it.product_id, parts.slice(1).join(' '));
+        }
+      });
+      document.getElementById('edit-order-id').value = orderId;
+      document.getElementById('order-notes').value = notes || '';
+      document.getElementById('edit-banner-text').textContent = `Editing Pending Order #${orderId}`;
+      document.getElementById('edit-banner').style.display = 'flex';
+      document.getElementById('submit-order-btn').textContent = `Update Order #${orderId}`;
+      updateSummary();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    function cancelEditMode() {
+      document.getElementById('edit-order-id').value = '';
+      document.getElementById('edit-banner').style.display = 'none';
+      document.getElementById('submit-order-btn').textContent = 'Place Order';
+      clearCart();
+    }
+  </script>
+</body>
+</html>

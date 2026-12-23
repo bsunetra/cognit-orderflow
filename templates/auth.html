@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ 'Create Workspace' if mode == 'register' else 'Sign In' }} — Cognit OrderFlow</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <div class="auth-wrap">
+    <div class="card auth-card">
+      <div style="font-size:0.75rem; font-weight:700; color:var(--accent); text-transform:uppercase; letter-spacing:0.06em; margin-bottom:0.4rem;">Cognit AI · OrderFlow</div>
+      {% if mode == 'register' %}
+        <h1>Create your workspace</h1>
+        <p class="sub">Set up a dedicated ordering portal for your business in seconds.</p>
+      {% else %}
+        <h1>Welcome back</h1>
+        <p class="sub">Sign in to manage orders, clients, and Excel exports.</p>
+      {% endif %}
+
+      {% with messages = get_flashed_messages(with_categories=true) %}
+        {% if messages %}
+          <div class="flashes">
+            {% for cat, msg in messages %}
+              <div class="flash flash-{{ cat }}">{{ msg }}</div>
+            {% endfor %}
+          </div>
+        {% endif %}
+      {% endwith %}
+
+      <form method="post" class="auth-form">
+        {% if mode == 'register' %}
+          <label class="field">Business Name
+            <input name="name" required placeholder="e.g., Sunetra Exim" value="{{ form.get('name', '') }}">
+          </label>
+        {% endif %}
+        <label class="field">Work Email
+          <input type="email" name="email" required placeholder="admin@yourcompany.com" value="{{ form.get('email', '') }}">
+        </label>
+        <label class="field">Password
+          <input type="password" name="password" required minlength="6" placeholder="At least 6 characters">
+        </label>
+        {% if mode == 'register' %}
+          <label class="field">WhatsApp Number (optional)
+            <input name="whatsapp_number" placeholder="919840000000" value="{{ form.get('whatsapp_number', '') }}">
+          </label>
+          <label class="field">Default Order Unit
+            <input name="default_unit" value="{{ form.get('default_unit', '1 kg pack') }}">
+          </label>
+        {% endif %}
+        <button type="submit" class="btn btn-primary" style="margin-top:0.25rem;">
+          {{ 'Create Business Workspace' if mode == 'register' else 'Sign In' }}
+        </button>
+      </form>
+
+      {% if mode == 'login' %}
+        <div style="margin-top:1.15rem; padding:0.75rem; background:var(--surface-alt); border-radius:8px; font-size:0.82rem; color:var(--muted);">
+          <strong>Sunetra Exim Pilot Demo:</strong><br>
+          Email: <code>admin@sunetraexim.com</code> · Password: <code>sunetra123</code>
+        </div>
+        <p style="text-align:center; font-size:0.88rem; color:var(--muted); margin:1.1rem 0 0;">
+          New to Cognit OrderFlow? <a href="{{ url_for('register') }}">Create a workspace</a>
+        </p>
+      {% else %}
+        <p style="text-align:center; font-size:0.88rem; color:var(--muted); margin:1.1rem 0 0;">
+          Already have a workspace? <a href="{{ url_for('login') }}">Sign in</a>
+        </p>
+      {% endif %}
+    </div>
+  </div>
+</body>
+</html>

@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1>Clients &amp; Private Ordering Links</h1>
+    <p>Each client gets a unique mobile link you can send directly on regular WhatsApp.</p>
+  </div>
+</div>
+
+<div class="card">
+  <h3 style="margin:0 0 0.85rem; font-size:1rem;">Add New Client</h3>
+  <form method="post" class="form-grid">
+    <input type="hidden" name="action" value="add">
+    <label class="field">Client / Shop Name *
+      <input name="name" required placeholder="e.g., Hotel Saravana Grand">
+    </label>
+    <label class="field">WhatsApp Number (with country code)
+      <input name="phone" placeholder="e.g., 919840123456">
+    </label>
+    <label class="field">Notes (optional)
+      <input name="notes" placeholder="e.g., Morning delivery before 8 AM">
+    </label>
+    <button type="submit" class="btn btn-primary">+ Create Client Link</button>
+  </form>
+</div>
+
+<div class="card" style="padding:0; overflow:hidden;">
+  {% if clients %}
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Client</th>
+          <th>Orders</th>
+          <th>Personal Ordering Link</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for c in clients %}
+        <tr>
+          <td>
+            <strong>{{ c.name }}</strong>
+            {% if c.phone %}<div style="font-size:0.8rem; color:var(--muted);">📞 +{{ c.phone }}</div>{% endif %}
+            {% if c.notes %}<div style="font-size:0.8rem; color:var(--muted);">{{ c.notes }}</div>{% endif %}
+          </td>
+          <td style="white-space:nowrap;">
+            <strong>{{ c.order_count }}</strong> orders
+            {% if c.last_order_date %}<div style="font-size:0.78rem; color:var(--muted);">Last: {{ format_date_dmy(c.last_order_date) }}</div>{% endif %}
+          </td>
+          <td>
+            <code style="font-size:0.8rem; word-break:break-all; color:var(--text);">{{ c.order_url }}</code>
+          </td>
+          <td>
+            <div style="display:flex; gap:0.4rem; flex-wrap:wrap;">
+              <button type="button" class="btn btn-secondary btn-sm" onclick="copyText('{{ c.order_url }}', 'Client link copied!')">Copy Link</button>
+              <a class="btn btn-whatsapp btn-sm" href="{{ c.whatsapp_share_url }}" target="_blank" rel="noopener">WhatsApp</a>
+              <a class="btn btn-secondary btn-sm" href="{{ c.order_url }}" target="_blank" rel="noopener">Preview</a>
+              <form method="post" onsubmit="return confirm('Remove client {{ c.name }}? Existing orders stay saved.');">
+                <input type="hidden" name="action" value="delete">
+                <input type="hidden" name="client_id" value="{{ c.id }}">
+                <button type="submit" class="btn btn-danger btn-sm">Delete</button>
+              </form>
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+    <div style="padding:2rem; text-align:center; color:var(--muted);">No clients added yet. Add your first client above to generate their link.</div>
+  {% endif %}
+</div>
+{% endblock %}

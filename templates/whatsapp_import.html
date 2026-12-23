@@ -1,0 +1,100 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1>WhatsApp Chat Import</h1>
+    <p>For clients who still text orders on WhatsApp: upload an exported chat or paste messages to parse against your catalog.</p>
+  </div>
+</div>
+
+<div class="card">
+  <form method="post" enctype="multipart/form-data" style="display:flex; flex-direction:column; gap:0.9rem;">
+    <input type="hidden" name="action" value="parse">
+    <label class="field">Upload WhatsApp .txt export (Without Media)
+      <input type="file" name="chat_file" accept=".txt">
+    </label>
+    <label class="field">Or paste WhatsApp chat lines directly
+      <textarea name="chat_text" rows="5" placeholder="23/12/2026, 09:15 - Hotel Marina Grand: nuggets 5 kg, spicy wings 3 pkts&#10;23/12/2026, 09:20 - Bayview Cafe: chicken sausage 4"></textarea>
+    </label>
+    <div>
+      <button type="submit" class="btn btn-primary">Parse Messages</button>
+    </div>
+  </form>
+</div>
+
+{% if parsed is not none %}
+<div class="card">
+  <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.75rem; margin-bottom:0.85rem;">
+    <div>
+      <h3 style="margin:0; font-size:1.05rem;">Review Parsed Order Lines ({{ parsed|length }})</h3>
+      <p style="margin:0.2rem 0 0; font-size:0.85rem; color:var(--muted);">Yellow rows need a quick check before importing. Edit any cell directly.</p>
+    </div>
+    <button type="button" class="btn btn-primary" onclick="commitImport()">✓ Save Selected to Orders</button>
+  </div>
+
+  <div class="table-wrap">
+    <table id="import-table">
+      <thead>
+        <tr>
+          <th>Keep</th>
+          <th>Date</th>
+          <th>Client</th>
+          <th>Product</th>
+          <th>Quantity</th>
+          <th>Review Note</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for r in parsed %}
+        <tr class="{{ 'row-review' if r.needs_review }}">
+          <td><input type="checkbox" class="imp-keep" checked></td>
+          <td><input type="date" class="imp-date" value="{{ r.date }}" style="width:140px;"></td>
+          <td><input type="text" class="imp-client" value="{{ r.client }}" style="width:160px;"></td>
+          <td>
+            <input type="text" class="imp-product" list="catalog-list" value="{{ r.product }}" style="width:220px;">
+          </td>
+          <td><input type="text" class="imp-qty" value="{{ r.quantity_text }}" style="width:95px;"></td>
+          <td style="font-size:0.8rem; color:var(--warn);">
+            <input type="hidden" class="imp-note" value="{{ r.note }}">
+            {{ r.note or 'OK' }}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  <datalist id="catalog-list">
+    {% for item in catalog %}<option value="{{ item }}">{% endfor %}
+  </datalist>
+
+  <form id="commit-form" method="post" style="display:none;">
+    <input type="hidden" name="action" value="commit">
+    <input type="hidden" name="rows_json" id="rows-json">
+  </form>
+</div>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script>
+function commitImport() {
+  const rows = [];
+  document.querySelectorAll('#import-table tbody tr').forEach(tr => {
+    const qtyText = tr.querySelector('.imp-qty').value.trim();
+    const numMatch = qtyText.match(/^\d+(?:\.\d+)?$/);
+    rows.push({
+      include: tr.querySelector('.imp-keep').checked,
+      date: tr.querySelector('.imp-date').value,
+      client: tr.querySelector('.imp-client').value,
+      product: tr.querySelector('.imp-product').value,
+      quantity_text: qtyText,
+      quantity_num: numMatch ? parseFloat(numMatch[0]) : null,
+      note: tr.querySelector('.imp-note').value
+    });
+  });
+  document.getElementById('rows-json').value = JSON.stringify(rows);
+  document.getElementById('commit-form').submit();
+}
+</script>
+{% endblock %}

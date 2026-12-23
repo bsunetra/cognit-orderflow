@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}{{ current_business.name }} — Cognit OrderFlow{% endblock %}</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  {% if current_business and current_business.accent_color %}
+  <style>:root { --accent: {{ current_business.accent_color }}; }</style>
+  {% endif %}
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand-block">
+        <div class="brand-eyebrow">Cognit AI · OrderFlow</div>
+        <div class="brand-name">{{ current_business.name }}</div>
+        <div class="brand-sub">{{ current_business.plan }} Plan · {{ current_business.email }}</div>
+      </div>
+      <nav class="nav-links">
+        <a class="nav-link {{ 'active' if active_tab == 'orders' }}" href="{{ url_for('dashboard') }}">📦 Orders &amp; Excel</a>
+        <a class="nav-link {{ 'active' if active_tab == 'clients' }}" href="{{ url_for('clients') }}">👥 Clients &amp; Links</a>
+        <a class="nav-link {{ 'active' if active_tab == 'products' }}" href="{{ url_for('products') }}">📋 Catalog &amp; Stock</a>
+        <a class="nav-link {{ 'active' if active_tab == 'import' }}" href="{{ url_for('whatsapp_import') }}">💬 WhatsApp Import</a>
+        <a class="nav-link {{ 'active' if active_tab == 'settings' }}" href="{{ url_for('settings') }}">⚙️ Settings</a>
+      </nav>
+      <div class="sidebar-footer">
+        <form method="post" action="{{ url_for('logout') }}">
+          <button type="submit" class="btn btn-secondary btn-sm" style="width:100%; background:rgba(255,255,255,0.08); color:#e2e8f0; border-color:rgba(255,255,255,0.12);">Sign out</button>
+        </form>
+      </div>
+    </aside>
+
+    <main class="main-content">
+      {% with messages = get_flashed_messages(with_categories=true) %}
+        {% if messages %}
+          <div class="flashes">
+            {% for cat, msg in messages %}
+              <div class="flash flash-{{ cat }}">{{ msg }}</div>
+            {% endfor %}
+          </div>
+        {% endif %}
+      {% endwith %}
+
+      {% block content %}{% endblock %}
+    </main>
+  </div>
+
+  <div id="copy-toast" class="copy-toast">Copied to clipboard!</div>
+  <script>
+    function copyText(text, label) {
+      navigator.clipboard.writeText(text).then(() => {
+        const t = document.getElementById('copy-toast');
+        t.textContent = label || 'Copied to clipboard!';
+        t.classList.add('show');
+        setTimeout(() => t.classList.remove('show'), 2000);
+      });
+    }
+  </script>
+  {% block scripts %}{% endblock %}
+</body>
+</html>

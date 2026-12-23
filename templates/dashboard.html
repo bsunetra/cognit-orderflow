@@ -1,0 +1,136 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1>Orders &amp; Excel Export</h1>
+    <p>Track incoming client orders and export structured sheets in one click.</p>
+  </div>
+  <div style="display:flex; gap:0.55rem; flex-wrap:wrap;">
+    <a class="btn btn-primary" href="{{ url_for('export_excel', **filters) }}">⬇️ Download Excel (.xlsx)</a>
+    <a class="btn btn-secondary" href="{{ url_for('clients') }}">Share Client Links</a>
+  </div>
+</div>
+
+<div class="stats-grid">
+  <div class="stat-card">
+    <div class="stat-label">Orders Today</div>
+    <div class="stat-value">{{ stats.orders_today }}</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">Total Packs Today</div>
+    <div class="stat-value">{{ stats.packs_today | int if stats.packs_today == stats.packs_today | int else stats.packs_today }}</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">Pending Review</div>
+    <div class="stat-value" style="color:var(--warn);">{{ stats.pending_orders }}</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">Active Clients</div>
+    <div class="stat-value">{{ stats.total_clients }}</div>
+  </div>
+  <a class="stat-card" href="{{ url_for('products') }}" style="text-decoration:none; color:inherit;">
+    <div class="stat-label">Low / Out of Stock</div>
+    <div class="stat-value" style="color:{{ 'var(--danger)' if stats.low_stock > 0 else 'var(--success)' }};">{{ stats.low_stock }}</div>
+  </a>
+</div>
+
+<div class="card">
+  <form method="get" class="form-grid">
+    <label class="field">From Date
+      <input type="date" name="from" value="{{ filters.from }}">
+    </label>
+    <label class="field">To Date
+      <input type="date" name="to" value="{{ filters.to }}">
+    </label>
+    <label class="field">Status
+      <select name="status">
+        {% for s in ['All', 'Pending', 'Confirmed', 'Dispatched', 'Cancelled'] %}
+          <option value="{{ s }}" {{ 'selected' if filters.status == s }}>{{ s }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label class="field">Client
+      <select name="client">
+        <option value="">All Clients</option>
+        {% for c in clients %}
+          <option value="{{ c.id }}" {{ 'selected' if filters.client == (c.id|string) }}>{{ c.name }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <div style="display:flex; gap:0.45rem;">
+      <button type="submit" class="btn btn-primary" style="flex:1;">Apply Filters</button>
+      <a href="{{ url_for('dashboard') }}" class="btn btn-secondary">Reset</a>
+    </div>
+  </form>
+</div>
+
+<div class="card" style="padding:0; overflow:hidden;">
+  {% if orders %}
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Order</th>
+            <th>Date</th>
+            <th>Client</th>
+            <th>Items (Product × Qty)</th>
+            <th>Status</th>
+            <th>Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for o in orders %}
+          <tr>
+            <td>
+              <strong>#{{ o.id }}</strong><br>
+              <span class="badge badge-muted">{{ o.source }}</span>
+            </td>
+            <td style="white-space:nowrap;">{{ format_date_dmy(o.order_date) }}</td>
+            <td>
+              <strong>{{ o.client_name }}</strong>
+              {% if o.notes %}
+                <div style="font-size:0.8rem; color:var(--muted); margin-top:0.2rem;">📝 {{ o.notes }}</div>
+              {% endif %}
+            </td>
+            <td>
+              <ul style="margin:0; padding-left:1.1rem; font-size:0.87rem;">
+                {% for it in o['items'] %}
+                  <li>
+                    {{ it.product_name }} — <strong>{{ it.quantity_text }}</strong>
+                    {% if it.review_note %}
+                      <span class="badge badge-Pending" title="{{ it.review_note }}">Review</span>
+                    {% endif %}
+                  </li>
+                {% endfor %}
+              </ul>
+            </td>
+            <td>
+              <span class="badge badge-{{ o.status }}">{{ o.status }}</span>
+            </td>
+            <td>
+              <div style="display:flex; gap:0.4rem; align-items:center; flex-wrap:wrap;">
+                <form method="post" action="{{ url_for('update_order_status', order_id=o.id) }}" style="display:flex; gap:0.3rem;">
+                  <select name="status" onchange="this.form.submit()" style="padding:0.32rem 0.5rem; font-size:0.8rem;">
+                    {% for s in ['Pending', 'Confirmed', 'Dispatched', 'Cancelled'] %}
+                      <option value="{{ s }}" {{ 'selected' if o.status == s }}>{{ s }}</option>
+                    {% endfor %}
+                  </select>
+                </form>
+                <form method="post" action="{{ url_for('delete_order', order_id=o.id) }}" onsubmit="return confirm('Delete order #{{ o.id }}?');">
+                  <button type="submit" class="btn btn-danger btn-sm" title="Delete order">✕</button>
+                </form>
+              </div>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <div style="padding:2.5rem 1.5rem; text-align:center; color:var(--muted);">
+      <p style="margin:0 0 0.75rem;">No orders match your current filters.</p>
+      <a class="btn btn-primary btn-sm" href="{{ url_for('clients') }}">Send ordering links to clients</a>
+    </div>
+  {% endif %}
+</div>
+{% endblock %}

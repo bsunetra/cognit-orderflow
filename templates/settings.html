@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1>Workspace Settings</h1>
+    <p>Customize how your ordering portal looks and behaves for clients.</p>
+  </div>
+</div>
+
+<div class="card" style="max-width:620px;">
+  <form method="post" style="display:flex; flex-direction:column; gap:1rem;">
+    <label class="field">Business Name
+      <input name="name" required value="{{ current_business.name }}">
+    </label>
+    <label class="field">Business WhatsApp Number (with country code)
+      <input name="whatsapp_number" value="{{ current_business.whatsapp_number }}" placeholder="919840000000">
+    </label>
+    <label class="field">Default Product Unit
+      <input name="default_unit" value="{{ current_business.default_unit }}" placeholder="1 kg pack">
+    </label>
+    <label class="field">Brand Accent Color
+      <div style="display:flex; gap:0.65rem; align-items:center;">
+        <input type="color" name="accent_color" value="{{ current_business.accent_color }}" style="width:54px; height:40px; padding:2px;">
+        <span style="font-size:0.85rem; color:var(--muted);">Applied to your dashboard and client ordering portal.</span>
+      </div>
+    </label>
+    <div style="padding:0.85rem; background:var(--surface-alt); border-radius:8px; font-size:0.85rem; color:var(--muted);">
+      <strong>Tenant Slug:</strong> <code>{{ current_business.slug }}</code><br>
+      <strong>Account Email:</strong> {{ current_business.email }}<br>
+      <strong>Current Plan:</strong> {{ current_business.plan }} (Cognit AI SaaS)
+    </div>
+    <div>
+      <button type="submit" class="btn btn-primary">Save Settings</button>
+    </div>
+  </form>
+</div>
+{% endblock %}

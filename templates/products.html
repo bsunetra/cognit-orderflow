@@ -1,0 +1,156 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1>Catalog &amp; Live Stock</h1>
+    <p>Update available stock here ({{ products|length }} products). Clients see live stock on their ordering link and orders automatically deduct stock.</p>
+  </div>
+</div>
+
+<div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(300px, 1fr)); gap:1rem; margin-bottom:1rem;">
+  <div class="card" style="margin:0;">
+    <h3 style="margin:0 0 0.85rem; font-size:1rem;">Add Single Product</h3>
+    <form method="post" style="display:flex; flex-direction:column; gap:0.75rem;">
+      <input type="hidden" name="action" value="add">
+      <label class="field">Product Name *
+        <input name="name" required placeholder="e.g., Supreme Chicken Nuggets">
+      </label>
+      <div style="display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1fr); gap:0.65rem;">
+        <label class="field">Category
+          <input name="category" value="Non-Veg" placeholder="Non-Veg, Veg...">
+        </label>
+        <label class="field">Initial Stock
+          <input type="number" name="stock_qty" min="0" step="any" value="50">
+        </label>
+        <label class="field">Default Unit
+          <select name="unit">
+            {% for u in ['kg', 'packs', 'box', 'carton', 'pcs'] %}
+              <option value="{{ u }}" {{ 'selected' if current_business.default_unit == u }}>{{ u }}</option>
+            {% endfor %}
+          </select>
+        </label>
+      </div>
+      <button type="submit" class="btn btn-primary">+ Add Product</button>
+    </form>
+  </div>
+
+  <div class="card" style="margin:0;">
+    <h3 style="margin:0 0 0.85rem; font-size:1rem;">Bulk Import Products</h3>
+    <form method="post" style="display:flex; flex-direction:column; gap:0.75rem;">
+      <input type="hidden" name="action" value="bulk">
+      <label class="field">Paste one product name per line (no quantities needed)
+        <textarea name="bulk_text" rows="3" placeholder="Chicken Patty&#10;French Fries&#10;Cheese Corn Bites"></textarea>
+      </label>
+      <div style="display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1fr); gap:0.65rem;">
+        <label class="field">Category
+          <input name="bulk_category" value="General">
+        </label>
+        <label class="field">Initial Stock
+          <input type="number" name="bulk_stock" min="0" step="any" value="50">
+        </label>
+        <label class="field">Default Unit
+          <select name="bulk_unit">
+            {% for u in ['kg', 'packs', 'box', 'carton', 'pcs'] %}
+              <option value="{{ u }}" {{ 'selected' if current_business.default_unit == u }}>{{ u }}</option>
+            {% endfor %}
+          </select>
+        </label>
+      </div>
+      <button type="submit" class="btn btn-secondary">Import Batch</button>
+    </form>
+  </div>
+</div>
+
+<div class="card" style="padding:0; overflow:hidden;">
+  {% if products %}
+  <form id="stock-form" method="post">
+    <input type="hidden" name="action" value="save_stock">
+    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.75rem; padding:1rem 1.25rem; border-bottom:1px solid var(--border); background:var(--surface-alt);">
+      <div>
+        <strong>Live Inventory</strong>
+        <span style="color:var(--muted); font-size:0.84rem; margin-left:0.4rem;">Edit numbers below and click Save Stock Updates</span>
+      </div>
+      <button type="submit" class="btn btn-primary btn-sm">💾 Save All Stock Updates</button>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Product Name</th>
+            <th>Category</th>
+            <th>Available Stock</th>
+            <th>Stock Status</th>
+            <th>Visibility</th>
+            <th>Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for p in products %}
+          {% set sq = p.stock_qty or 0 %}
+          {% set sq_disp = sq|int if sq == sq|int else sq %}
+          <tr style="{{ 'opacity:0.55;' if not p.active }}">
+            <td><strong>{{ p.name }}</strong></td>
+            <td>
+              {% if p.category.lower() == 'veg' %}
+                <span class="badge badge-veg">Veg</span>
+              {% elif p.category.lower() in ('non-veg', 'nonveg') %}
+                <span class="badge badge-nonveg">Non-Veg</span>
+              {% else %}
+                <span class="badge badge-cat">{{ p.category }}</span>
+              {% endif %}
+            </td>
+            <td>
+              <div style="display:flex; align-items:center; gap:0.4rem;">
+                <input type="number" name="stock_{{ p.id }}" value="{{ sq_disp }}" min="0" step="any" style="width:92px; padding:0.35rem 0.5rem; font-weight:700;">
+                <span style="font-size:0.84rem; color:var(--muted);">{{ p.unit }}</span>
+              </div>
+            </td>
+            <td>
+              {% if sq <= 0 %}
+                <span class="badge badge-Cancelled">Out of Stock</span>
+              {% elif sq <= 5 %}
+                <span class="badge badge-Pending">Low Stock</span>
+              {% else %}
+                <span class="badge badge-Dispatched">In Stock</span>
+              {% endif %}
+            </td>
+            <td>
+              <span class="badge {{ 'badge-Confirmed' if p.active else 'badge-muted' }}">
+                {{ 'Visible' if p.active else 'Hidden' }}
+              </span>
+            </td>
+            <td>
+              <div style="display:flex; gap:0.4rem;">
+                <button type="button" class="btn btn-secondary btn-sm" onclick="submitRowAction('toggle', {{ p.id }})">{{ 'Hide' if p.active else 'Show' }}</button>
+                <button type="button" class="btn btn-danger btn-sm" onclick="if(confirm('Delete {{ p.name }}?')) submitRowAction('delete', {{ p.id }})">Delete</button>
+              </div>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <div style="padding:0.9rem 1.25rem; border-top:1px solid var(--border); display:flex; justify-content:flex-end; background:var(--surface-alt);">
+      <button type="submit" class="btn btn-primary btn-sm">💾 Save All Stock Updates</button>
+    </div>
+  </form>
+
+  <form id="row-action-form" method="post" style="display:none;">
+    <input type="hidden" name="action" id="row-action-type">
+    <input type="hidden" name="product_id" id="row-action-pid">
+  </form>
+  {% else %}
+    <div style="padding:2rem; text-align:center; color:var(--muted);">Your catalog is empty. Add products above so clients can view stock and order!</div>
+  {% endif %}
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+function submitRowAction(action, pid) {
+  document.getElementById('row-action-type').value = action;
+  document.getElementById('row-action-pid').value = pid;
+  document.getElementById('row-action-form').submit();
+}
+</script>
+{% endblock %}

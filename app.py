@@ -1,0 +1,785 @@
+"""Cognit OrderFlow — Multi-Tenant B2B Ordering SaaS by Cognit AI."""
+import functools
+import json
+import os
+import urllib.parse
+from flask import (
+    Flask,
+    abort,
+    flash,
+    g,
+    jsonify,
+    redirect,
+    render_template,
+    request,
+    send_file,
+    session,
+    url_for,
+)
+from werkzeug.security import check_password_hash, generate_password_hash
+
+from db import (
+    deduct_order_stock,
+    format_date_dmy,
+    generate_client_token,
+    get_db,
+    init_db,
+    now_ist,
+    restore_order_stock,
+    slugify,
+    today_iso,
+)
+from excel_export import build_orders_workbook
+from whatsapp_parser import parse_whatsapp_text
+
+app = Flask(__name__)
+app.secret_key = os.environ.get("SECRET_KEY", "cognit-orderflow-dev-secret-change-in-prod")
+app.config["MAX_CONTENT_LENGTH"] = 4 * 1024 * 1024  # 4 MB max upload
+
+init_db()
+
+
+@app.before_request
+def load_logged_in_business():
+    biz_id = session.get("business_id")
+    g.business = None
+    if biz_id:
+        con = get_db()
+        g.business = con.execute("SELECT * FROM businesses WHERE id = ?", (biz_id,)).fetchone()
+        con.close()
+
+
+@app.context_processor
+def inject_helpers():
+    return {
+        "current_business": g.get("business"),
+        "format_date_dmy": format_date_dmy,
+        "today_iso": today_iso(),
+    }
+
+
+def login_required(view):
+    @functools.wraps(view)
+    def wrapped(*args, **kwargs):
+        if g.business is None:
+            flash("Please sign in to access your workspace.", "warning")
+            return redirect(url_for("login", next=request.path))
+        return view(*args, **kwargs)
+
+    return wrapped
+
+
+# ---------------------------------------------------------------------------
+# Public / Auth Routes
+# ---------------------------------------------------------------------------
+
+@app.route("/")
+def index():
+    if g.business:
+        return redirect(url_for("dashboard"))
+    return render_template("landing.html")
+
+
+@app.route("/register", methods=["GET", "POST"])
+def register():
+    if g.business:
+        return redirect(url_for("dashboard"))
+    if request.method == "POST":
+        name = request.form.get("name", "").strip()
+        email = request.form.get("email", "").strip().lower()
+        password = request.form.get("password", "")
+        whatsapp = request.form.get("whatsapp_number", "").strip()
+        default_unit = request.form.get("default_unit", "1 kg pack").strip() or "1 kg pack"
+
+        if not name or not email or len(password) < 6:
+            flash("Business name, valid email, and a password of at least 6 characters are required.", "error")
+            return render_template("auth.html", mode="register", form=request.form)
+
+        con = get_db()
+        if con.execute("SELECT 1 FROM businesses WHERE email = ?", (email,)).fetchone():
+            con.close()
+            flash("An account with this email already exists. Please sign in.", "error")
+            return render_template("auth.html", mode="register", form=request.form)
+
+        base_slug = slugify(name)
+        slug = base_slug
+        n = 2
+        while con.execute("SELECT 1 FROM businesses WHERE slug = ?", (slug,)).fetchone():
+            slug = f"{base_slug}-{n}"
+            n += 1
+
+        ts = now_ist().isoformat(timespec="seconds")
+        with con:
+            cur = con.execute(
+                """
+                INSERT INTO businesses (name, slug, email, password_hash, whatsapp_number, default_unit, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (name, slug, email, generate_password_hash(password), whatsapp, default_unit, ts),
+            )
+            biz_id = cur.lastrowid
+        con.close()
+
+        session.clear()
+        session["business_id"] = biz_id
+        flash(f"Welcome to Cognit OrderFlow! Your workspace for {name} is ready.", "success")
+        return redirect(url_for("products"))
+
+    return render_template("auth.html", mode="register", form={})
+
+
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    if g.business:
+        return redirect(url_for("dashboard"))
+    if request.method == "POST":
+        email = request.form.get("email", "").strip().lower()
+        password = request.form.get("password", "")
+        con = get_db()
+        biz = con.execute("SELECT * FROM businesses WHERE email = ?", (email,)).fetchone()
+        con.close()
+        if biz and check_password_hash(biz["password_hash"], password):
+            session.clear()
+            session["business_id"] = biz["id"]
+            next_url = request.args.get("next") or url_for("dashboard")
+            return redirect(next_url)
+        flash("Invalid email or password.", "error")
+        return render_template("auth.html", mode="login", form=request.form)
+
+    return render_template("auth.html", mode="login", form={})
+
+
+@app.route("/logout", methods=["POST"])
+def logout():
+    session.clear()
+    flash("Signed out successfully.", "info")
+    return redirect(url_for("index"))
+
+
+# ---------------------------------------------------------------------------
+# Dashboard — Orders & Excel Export
+# ---------------------------------------------------------------------------
+
+def _fetch_filtered_orders(con, biz_id: int, date_from: str, date_to: str, status: str, client_id: str):
+    sql = """
+        SELECT o.id, o.client_id, o.client_name, o.order_date, o.status, o.source, o.notes, o.created_at
+        FROM orders o
+        WHERE o.business_id = ?
+    """
+    params = [biz_id]
+    if date_from:
+        sql += " AND o.order_date >= ?"
+        params.append(date_from)
+    if date_to:
+        sql += " AND o.order_date <= ?"
+        params.append(date_to)
+    if status and status != "All":
+        sql += " AND o.status = ?"
+        params.append(status)
+    if client_id and client_id.isdigit():
+        sql += " AND o.client_id = ?"
+        params.append(int(client_id))
+    sql += " ORDER BY o.order_date DESC, o.id DESC"
+    orders = [dict(r) for r in con.execute(sql, params).fetchall()]
+
+    if orders:
+        order_ids = [o["id"] for o in orders]
+        placeholders = ",".join("?" * len(order_ids))
+        items = con.execute(
+            f"SELECT * FROM order_items WHERE order_id IN ({placeholders}) ORDER BY id",
+            order_ids,
+        ).fetchall()
+        by_order = {}
+        for it in items:
+            by_order.setdefault(it["order_id"], []).append(dict(it))
+        for o in orders:
+            o["items"] = by_order.get(o["id"], [])
+    return orders
+
+
+@app.route("/dashboard")
+@login_required
+def dashboard():
+    biz_id = g.business["id"]
+    date_from = request.args.get("from", "")
+    date_to = request.args.get("to", "")
+    status = request.args.get("status", "All")
+    client_id = request.args.get("client", "")
+
+    con = get_db()
+    orders = _fetch_filtered_orders(con, biz_id, date_from, date_to, status, client_id)
+    clients = con.execute(
+        "SELECT id, name FROM clients WHERE business_id = ? ORDER BY name", (biz_id,)
+    ).fetchall()
+
+    today = today_iso()
+    stats = {
+        "orders_today": con.execute(
+            "SELECT COUNT(*) FROM orders WHERE business_id = ? AND order_date = ? AND status != 'Cancelled'",
+            (biz_id, today),
+        ).fetchone()[0],
+        "pending_orders": con.execute(
+            "SELECT COUNT(*) FROM orders WHERE business_id = ? AND status = 'Pending'",
+            (biz_id,),
+        ).fetchone()[0],
+        "total_clients": len(clients),
+        "active_products": con.execute(
+            "SELECT COUNT(*) FROM products WHERE business_id = ? AND active = 1",
+            (biz_id,),
+        ).fetchone()[0],
+        "low_stock": con.execute(
+            "SELECT COUNT(*) FROM products WHERE business_id = ? AND active = 1 AND track_stock = 1 AND stock_qty <= 5",
+            (biz_id,),
+        ).fetchone()[0],
+        "packs_today": con.execute(
+            """
+            SELECT COALESCE(SUM(oi.quantity_num), 0)
+            FROM order_items oi
+            JOIN orders o ON o.id = oi.order_id
+            WHERE o.business_id = ? AND o.order_date = ? AND o.status != 'Cancelled'
+            """,
+            (biz_id, today),
+        ).fetchone()[0],
+    }
+    con.close()
+
+    return render_template(
+        "dashboard.html",
+        active_tab="orders",
+        orders=orders,
+        clients=clients,
+        stats=stats,
+        filters={"from": date_from, "to": date_to, "status": status, "client": client_id},
+    )
+
+
+@app.route("/dashboard/orders/<int:order_id>/status", methods=["POST"])
+@login_required
+def update_order_status(order_id):
+    new_status = request.form.get("status", "")
+    if new_status not in ("Pending", "Confirmed", "Dispatched", "Cancelled"):
+        abort(400)
+    con = get_db()
+    existing = con.execute(
+        "SELECT status FROM orders WHERE id = ? AND business_id = ?",
+        (order_id, g.business["id"]),
+    ).fetchone()
+    if existing:
+        old_status = existing["status"]
+        with con:
+            if old_status != "Cancelled" and new_status == "Cancelled":
+                restore_order_stock(con, order_id)
+            elif old_status == "Cancelled" and new_status != "Cancelled":
+                deduct_order_stock(con, order_id)
+            con.execute(
+                "UPDATE orders SET status = ? WHERE id = ? AND business_id = ?",
+                (new_status, order_id, g.business["id"]),
+            )
+    con.close()
+    flash(f"Order #{order_id} marked as {new_status}.", "success")
+    return redirect(request.referrer or url_for("dashboard"))
+
+
+@app.route("/dashboard/orders/<int:order_id>/delete", methods=["POST"])
+@login_required
+def delete_order(order_id):
+    con = get_db()
+    existing = con.execute(
+        "SELECT status FROM orders WHERE id = ? AND business_id = ?",
+        (order_id, g.business["id"]),
+    ).fetchone()
+    if existing:
+        with con:
+            if existing["status"] != "Cancelled":
+                restore_order_stock(con, order_id)
+            con.execute("DELETE FROM orders WHERE id = ? AND business_id = ?", (order_id, g.business["id"]))
+    con.close()
+    flash(f"Order #{order_id} deleted.", "info")
+    return redirect(request.referrer or url_for("dashboard"))
+
+
+@app.route("/dashboard/export")
+@login_required
+def export_excel():
+    biz_id = g.business["id"]
+    date_from = request.args.get("from", "")
+    date_to = request.args.get("to", "")
+    status = request.args.get("status", "All")
+    client_id = request.args.get("client", "")
+    include_pick_list = request.args.get("picklist", "1") != "0"
+
+    con = get_db()
+    orders = _fetch_filtered_orders(con, biz_id, date_from, date_to, status, client_id)
+    con.close()
+
+    flat_rows = []
+    for o in reversed(orders):  # chronological order in Excel
+        for it in o["items"]:
+            flat_rows.append(
+                {
+                    "order_date": o["order_date"],
+                    "client_name": o["client_name"],
+                    "product_name": it["product_name"],
+                    "quantity_text": it["quantity_text"],
+                    "quantity_num": it["quantity_num"],
+                    "review_note": it["review_note"],
+                    "status": o["status"],
+                }
+            )
+
+    buf = build_orders_workbook(flat_rows, g.business["name"], include_pick_list=include_pick_list)
+    filename = f"{g.business['slug']}-orders-{today_iso()}.xlsx"
+    return send_file(
+        buf,
+        as_attachment=True,
+        download_name=filename,
+        mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
+
+
+# ---------------------------------------------------------------------------
+# Dashboard — Clients & WhatsApp Link Sharing
+# ---------------------------------------------------------------------------
+
+@app.route("/dashboard/clients", methods=["GET", "POST"])
+@login_required
+def clients():
+    biz_id = g.business["id"]
+    con = get_db()
+    if request.method == "POST":
+        action = request.form.get("action", "add")
+        if action == "add":
+            name = request.form.get("name", "").strip()
+            phone = "".join(ch for ch in request.form.get("phone", "") if ch.isdigit())
+            notes = request.form.get("notes", "").strip()
+            if not name:
+                flash("Client name is required.", "error")
+            else:
+                try:
+                    with con:
+                        con.execute(
+                            """
+                            INSERT INTO clients (business_id, name, phone, token, notes, created_at)
+                            VALUES (?, ?, ?, ?, ?, ?)
+                            """,
+                            (biz_id, name, phone, generate_client_token(), notes, now_ist().isoformat(timespec="seconds")),
+                        )
+                    flash(f"Added client '{name}' with a private ordering link.", "success")
+                except Exception:
+                    flash(f"A client named '{name}' already exists.", "error")
+        elif action == "delete":
+            cid = request.form.get("client_id", type=int)
+            with con:
+                con.execute("DELETE FROM clients WHERE id = ? AND business_id = ?", (cid, biz_id))
+            flash("Client removed.", "info")
+        con.close()
+        return redirect(url_for("clients"))
+
+    rows = con.execute(
+        """
+        SELECT c.*,
+               (SELECT COUNT(*) FROM orders o WHERE o.client_id = c.id) AS order_count,
+               (SELECT MAX(o.order_date) FROM orders o WHERE o.client_id = c.id) AS last_order_date
+        FROM clients c
+        WHERE c.business_id = ?
+        ORDER BY c.name
+        """,
+        (biz_id,),
+    ).fetchall()
+    con.close()
+
+    client_list = []
+    base = request.url_root.rstrip("/")
+    for r in rows:
+        d = dict(r)
+        order_url = f"{base}/o/{g.business['slug']}/{d['token']}"
+        d["order_url"] = order_url
+        msg = f"Hi {d['name']}, please place your {g.business['name']} order using your personal link: {order_url}"
+        wa_base = f"https://wa.me/{d['phone']}" if d["phone"] else "https://wa.me/"
+        d["whatsapp_share_url"] = f"{wa_base}?text={urllib.parse.quote(msg)}"
+        client_list.append(d)
+
+    return render_template("clients.html", active_tab="clients", clients=client_list)
+
+
+# ---------------------------------------------------------------------------
+# Dashboard — Product Catalog
+# ---------------------------------------------------------------------------
+
+@app.route("/dashboard/products", methods=["GET", "POST"])
+@login_required
+def products():
+    biz_id = g.business["id"]
+    con = get_db()
+    if request.method == "POST":
+        action = request.form.get("action", "add")
+        if action == "add":
+            name = request.form.get("name", "").strip()
+            category = request.form.get("category", "General").strip() or "General"
+            unit = request.form.get("unit", g.business["default_unit"]).strip() or "kg"
+            try:
+                stock_qty = max(0.0, float(request.form.get("stock_qty", "50") or 0))
+            except ValueError:
+                stock_qty = 0.0
+            if name:
+                try:
+                    with con:
+                        con.execute(
+                            "INSERT INTO products (business_id, name, category, unit, stock_qty, track_stock) VALUES (?, ?, ?, ?, ?, 1)",
+                            (biz_id, name, category, unit, stock_qty),
+                        )
+                    flash(f"Added product '{name}' with stock {int(stock_qty) if stock_qty.is_integer() else stock_qty} {unit}.", "success")
+                except Exception:
+                    flash(f"Product '{name}' already exists.", "error")
+        elif action == "bulk":
+            raw = request.form.get("bulk_text", "")
+            category = request.form.get("bulk_category", "General").strip() or "General"
+            unit = request.form.get("bulk_unit", g.business["default_unit"]).strip() or "kg"
+            try:
+                stock_qty = max(0.0, float(request.form.get("bulk_stock", "50") or 0))
+            except ValueError:
+                stock_qty = 0.0
+            added = 0
+            with con:
+                for line in raw.splitlines():
+                    pname = line.strip()
+                    if not pname:
+                        continue
+                    cur = con.execute(
+                        "INSERT OR IGNORE INTO products (business_id, name, category, unit, stock_qty, track_stock) VALUES (?, ?, ?, ?, ?, 1)",
+                        (biz_id, pname, category, unit, stock_qty),
+                    )
+                    added += cur.rowcount
+            flash(f"Imported {added} new products.", "success")
+        elif action == "save_stock":
+            updated = 0
+            with con:
+                for key, val in request.form.items():
+                    if key.startswith("stock_"):
+                        pid_str = key[6:]
+                        if not pid_str.isdigit():
+                            continue
+                        try:
+                            new_qty = max(0.0, float(val.strip() or 0))
+                        except ValueError:
+                            continue
+                        con.execute(
+                            "UPDATE products SET stock_qty = ? WHERE id = ? AND business_id = ?",
+                            (new_qty, int(pid_str), biz_id),
+                        )
+                        updated += 1
+            flash(f"Updated stock levels for {updated} product(s).", "success")
+        elif action == "toggle":
+            pid = request.form.get("product_id", type=int)
+            with con:
+                con.execute(
+                    "UPDATE products SET active = CASE WHEN active = 1 THEN 0 ELSE 1 END WHERE id = ? AND business_id = ?",
+                    (pid, biz_id),
+                )
+        elif action == "delete":
+            pid = request.form.get("product_id", type=int)
+            with con:
+                con.execute("DELETE FROM products WHERE id = ? AND business_id = ?", (pid, biz_id))
+            flash("Product deleted.", "info")
+        con.close()
+        return redirect(url_for("products"))
+
+    product_rows = con.execute(
+        "SELECT * FROM products WHERE business_id = ? ORDER BY active DESC, sort_order, name",
+        (biz_id,),
+    ).fetchall()
+    con.close()
+    return render_template("products.html", active_tab="products", products=product_rows)
+
+
+# ---------------------------------------------------------------------------
+# Dashboard — WhatsApp Chat Import (Optional Bridge for Legacy Orders)
+# ---------------------------------------------------------------------------
+
+@app.route("/dashboard/import", methods=["GET", "POST"])
+@login_required
+def whatsapp_import():
+    biz_id = g.business["id"]
+    con = get_db()
+    catalog = [
+        r["name"]
+        for r in con.execute(
+            "SELECT name FROM products WHERE business_id = ? AND active = 1 ORDER BY sort_order, name",
+            (biz_id,),
+        ).fetchall()
+    ]
+
+    parsed = None
+    if request.method == "POST":
+        action = request.form.get("action", "parse")
+        if action == "parse":
+            text = request.form.get("chat_text", "")
+            uploaded = request.files.get("chat_file")
+            if uploaded and uploaded.filename:
+                text = uploaded.read().decode("utf-8-sig", errors="replace")
+            if not text.strip():
+                flash("Please paste chat text or upload a WhatsApp .txt export.", "error")
+            else:
+                parsed = parse_whatsapp_text(text, catalog, own_names={g.business["name"]})
+                if not parsed:
+                    flash("No order lines were detected in that chat.", "warning")
+        elif action == "commit":
+            payload = request.form.get("rows_json", "[]")
+            try:
+                rows = json.loads(payload)
+            except json.JSONDecodeError:
+                rows = []
+
+            if rows:
+                grouped = {}
+                for r in rows:
+                    if not r.get("include", True):
+                        continue
+                    key = (r.get("date") or today_iso(), (r.get("client") or "WhatsApp Client").strip())
+                    grouped.setdefault(key, []).append(r)
+
+                prod_map = {
+                    r["name"].lower(): r["id"]
+                    for r in con.execute("SELECT id, name FROM products WHERE business_id = ?", (biz_id,)).fetchall()
+                }
+                client_map = {
+                    r["name"].lower(): r["id"]
+                    for r in con.execute("SELECT id, name FROM clients WHERE business_id = ?", (biz_id,)).fetchall()
+                }
+                ts = now_ist().isoformat(timespec="seconds")
+                saved_orders = 0
+                with con:
+                    for (odate, cname), items in grouped.items():
+                        cid = client_map.get(cname.lower())
+                        cur = con.execute(
+                            """
+                            INSERT INTO orders (business_id, client_id, client_name, order_date, status, source, notes, created_at)
+                            VALUES (?, ?, ?, ?, 'Pending', 'WhatsApp Import', '', ?)
+                            """,
+                            (biz_id, cid, cname, odate, ts),
+                        )
+                        oid = cur.lastrowid
+                        for it in items:
+                            pname = (it.get("product") or "").strip()
+                            qtext = str(it.get("quantity_text") or "").strip()
+                            qnum = it.get("quantity_num")
+                            try:
+                                qnum = float(qnum) if qnum not in (None, "") else None
+                            except ValueError:
+                                qnum = None
+                            con.execute(
+                                """
+                                INSERT INTO order_items (order_id, product_id, product_name, quantity_num, quantity_text, review_note)
+                                VALUES (?, ?, ?, ?, ?, ?)
+                                """,
+                                (oid, prod_map.get(pname.lower()), pname, qnum, qtext, it.get("note", "")),
+                            )
+                        saved_orders += 1
+                con.close()
+                flash(f"Imported {saved_orders} order(s) from WhatsApp chat.", "success")
+                return redirect(url_for("dashboard"))
+
+    con.close()
+    return render_template("whatsapp_import.html", active_tab="import", parsed=parsed, catalog=catalog)
+
+
+# ---------------------------------------------------------------------------
+# Dashboard — Settings
+# ---------------------------------------------------------------------------
+
+@app.route("/dashboard/settings", methods=["GET", "POST"])
+@login_required
+def settings():
+    if request.method == "POST":
+        name = request.form.get("name", "").strip() or g.business["name"]
+        whatsapp = "".join(ch for ch in request.form.get("whatsapp_number", "") if ch.isdigit())
+        default_unit = request.form.get("default_unit", "1 kg pack").strip() or "1 kg pack"
+        accent = request.form.get("accent_color", "#0f766e").strip() or "#0f766e"
+        con = get_db()
+        with con:
+            con.execute(
+                "UPDATE businesses SET name = ?, whatsapp_number = ?, default_unit = ?, accent_color = ? WHERE id = ?",
+                (name, whatsapp, default_unit, accent, g.business["id"]),
+            )
+        con.close()
+        flash("Workspace settings updated.", "success")
+        return redirect(url_for("settings"))
+    return render_template("settings.html", active_tab="settings")
+
+
+# ---------------------------------------------------------------------------
+# Client Mobile Ordering Portal (Public per private token)
+# ---------------------------------------------------------------------------
+
+@app.route("/o/<slug>/<token>", methods=["GET", "POST"])
+def client_portal(slug, token):
+    con = get_db()
+    biz = con.execute("SELECT * FROM businesses WHERE slug = ?", (slug,)).fetchone()
+    if not biz:
+        con.close()
+        abort(404)
+    client = con.execute(
+        "SELECT * FROM clients WHERE business_id = ? AND token = ? AND active = 1",
+        (biz["id"], token),
+    ).fetchone()
+    if not client:
+        con.close()
+        abort(404)
+
+    products_rows = con.execute(
+        "SELECT * FROM products WHERE business_id = ? AND active = 1 ORDER BY sort_order, name",
+        (biz["id"],),
+    ).fetchall()
+
+    if request.method == "POST":
+        notes = request.form.get("notes", "").strip()
+        edit_order_id = request.form.get("edit_order_id", type=int)
+        lines = []
+        for p in products_rows:
+            raw_qty = request.form.get(f"qty_{p['id']}", "").strip()
+            unit = request.form.get(f"unit_{p['id']}", "").strip() or p["unit"] or biz["default_unit"]
+            try:
+                qty_val = float(raw_qty) if raw_qty else 0.0
+            except ValueError:
+                qty_val = 0.0
+            if 0 < qty_val <= 9999:
+                qty_disp = str(int(qty_val)) if qty_val.is_integer() else f"{qty_val:g}"
+                qty_text = f"{qty_disp} {unit}".strip()
+                lines.append((p["id"], p["name"], qty_val, qty_text))
+
+        if not lines:
+            flash("Please enter a quantity for at least one product.", "error")
+            con.close()
+            return redirect(url_for("client_portal", slug=slug, token=token))
+
+        ts = now_ist().isoformat(timespec="seconds")
+        error_msg = None
+        success_msg = None
+        with con:
+            if edit_order_id:
+                existing = con.execute(
+                    "SELECT id FROM orders WHERE id = ? AND client_id = ? AND status = 'Pending'",
+                    (edit_order_id, client["id"]),
+                ).fetchone()
+                if not existing:
+                    error_msg = ("Only pending orders can be edited.", "warning")
+                else:
+                    restore_order_stock(con, edit_order_id)
+
+            if not error_msg:
+                stock_errors = []
+                for pid, pname, qval, _qtext in lines:
+                    prow = con.execute(
+                        "SELECT stock_qty, track_stock, unit FROM products WHERE id = ?", (pid,)
+                    ).fetchone()
+                    if prow and prow["track_stock"] and qval > float(prow["stock_qty"] or 0):
+                        avail = int(prow["stock_qty"]) if float(prow["stock_qty"]).is_integer() else prow["stock_qty"]
+                        stock_errors.append(f"{pname} (only {avail} {prow['unit']} available)")
+
+                if stock_errors:
+                    if edit_order_id:
+                        deduct_order_stock(con, edit_order_id)
+                    error_msg = ("Insufficient stock for: " + ", ".join(stock_errors), "error")
+                elif edit_order_id:
+                    con.execute("UPDATE orders SET notes = ? WHERE id = ?", (notes, edit_order_id))
+                    con.execute("DELETE FROM order_items WHERE order_id = ?", (edit_order_id,))
+                    con.executemany(
+                        "INSERT INTO order_items (order_id, product_id, product_name, quantity_num, quantity_text, review_note) VALUES (?, ?, ?, ?, ?, '')",
+                        [(edit_order_id, pid, pname, qval, qtext) for pid, pname, qval, qtext in lines],
+                    )
+                    deduct_order_stock(con, edit_order_id)
+                    success_msg = f"Order #{edit_order_id} updated successfully!"
+                else:
+                    cur = con.execute(
+                        """
+                        INSERT INTO orders (business_id, client_id, client_name, order_date, status, source, notes, created_at)
+                        VALUES (?, ?, ?, ?, 'Pending', 'Portal', ?, ?)
+                        """,
+                        (biz["id"], client["id"], client["name"], today_iso(), notes, ts),
+                    )
+                    oid = cur.lastrowid
+                    con.executemany(
+                        "INSERT INTO order_items (order_id, product_id, product_name, quantity_num, quantity_text, review_note) VALUES (?, ?, ?, ?, ?, '')",
+                        [(oid, pid, pname, qval, qtext) for pid, pname, qval, qtext in lines],
+                    )
+                    deduct_order_stock(con, oid)
+                    success_msg = f"Order #{oid} placed! Thank you, {client['name']}."
+        con.close()
+        if error_msg:
+            flash(error_msg[0], error_msg[1])
+            return redirect(url_for("client_portal", slug=slug, token=token))
+        flash(success_msg, "success")
+        return redirect(url_for("client_portal", slug=slug, token=token, placed="1"))
+
+    # Recent orders for this client + last order quantities/units for "Repeat Last Order"
+    recent_orders = [
+        dict(r)
+        for r in con.execute(
+            "SELECT * FROM orders WHERE client_id = ? ORDER BY id DESC LIMIT 10",
+            (client["id"],),
+        ).fetchall()
+    ]
+    last_order_map = {}
+    for o in recent_orders:
+        its = [
+            dict(r)
+            for r in con.execute("SELECT * FROM order_items WHERE order_id = ?", (o["id"],)).fetchall()
+        ]
+        o["items"] = its
+        if not last_order_map and o["status"] != "Cancelled":
+            for it in its:
+                if it["product_id"] and it["quantity_num"]:
+                    parts = (it["quantity_text"] or "").split(" ", 1)
+                    unit_part = parts[1].strip() if len(parts) > 1 else ""
+                    qval = int(it["quantity_num"]) if float(it["quantity_num"]).is_integer() else it["quantity_num"]
+                    last_order_map[it["product_id"]] = {"qty": qval, "unit": unit_part}
+
+    categories = []
+    for p in products_rows:
+        if p["category"] not in categories:
+            categories.append(p["category"])
+
+    con.close()
+    return render_template(
+        "client_portal.html",
+        biz=biz,
+        client=client,
+        products=products_rows,
+        categories=categories,
+        recent_orders=recent_orders,
+        last_order_json=json.dumps(last_order_map),
+    )
+
+
+@app.route("/o/<slug>/<token>/cancel/<int:order_id>", methods=["POST"])
+def client_cancel_order(slug, token, order_id):
+    con = get_db()
+    client = con.execute(
+        """
+        SELECT c.id FROM clients c
+        JOIN businesses b ON b.id = c.business_id
+        WHERE b.slug = ? AND c.token = ?
+        """,
+        (slug, token),
+    ).fetchone()
+    if not client:
+        con.close()
+        abort(404)
+    with con:
+        cur = con.execute(
+            "UPDATE orders SET status = 'Cancelled' WHERE id = ? AND client_id = ? AND status = 'Pending'",
+            (order_id, client["id"]),
+        )
+        if cur.rowcount:
+            restore_order_stock(con, order_id)
+    con.close()
+    if cur.rowcount:
+        flash(f"Order #{order_id} was cancelled.", "info")
+    else:
+        flash("This order can no longer be cancelled.", "warning")
+    return redirect(url_for("client_portal", slug=slug, token=token))
+
+
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT", 5000))
+    app.run(host="0.0.0.0", port=port, debug=True)
