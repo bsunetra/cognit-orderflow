@@ -594,7 +594,7 @@ def products():
                     if not pname:
                         continue
                     cur = con.execute(
-                        "INSERT OR IGNORE INTO products (business_id, name, category, unit, stock_qty, track_stock) VALUES (?, ?, ?, ?, ?, 1)",
+                        "INSERT INTO products (business_id, name, category, unit, stock_qty, track_stock) VALUES (?, ?, ?, ?, ?, 1) ON CONFLICT (business_id, name) DO NOTHING",
                         (biz_id, pname, category, unit, stock_qty),
                     )
                     added += cur.rowcount

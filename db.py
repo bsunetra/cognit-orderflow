@@ -1,4 +1,6 @@
-"""Multi-tenant SQLite database layer for Cognit OrderFlow (by Cognit AI)."""
+"""Multi-tenant database layer for Cognit OrderFlow (by Cognit AI).
+Supports SQLite locally and PostgreSQL (Neon / Supabase / Render) in production via DATABASE_URL.
+"""
 import os
 import re
 import secrets
@@ -44,6 +46,102 @@ SUNETRA_NONVEG = [
 ]
 
 
+def _database_url() -> str:
+    url = os.environ.get("DATABASE_URL", "").strip()
+    if url.startswith("postgres://"):
+        url = "postgresql://" + url[len("postgres://") :]
+    return url
+
+
+def is_postgres() -> bool:
+    return _database_url().startswith("postgresql://")
+
+
+class DualRow(dict):
+    """Dict row that also supports integer indexing like sqlite3.Row."""
+
+    def __init__(self, columns, values):
+        super().__init__(zip(columns, values))
+        self._values = tuple(values)
+
+    def __getitem__(self, key):
+        if isinstance(key, int):
+            return self._values[key]
+        return super().__getitem__(key)
+
+
+class PgCursorWrapper:
+    def __init__(self, cur, lastrowid=None):
+        self._cur = cur
+        self.lastrowid = lastrowid
+        self.rowcount = cur.rowcount
+
+    def _wrap(self, row):
+        if row is None:
+            return None
+        cols = [d.name for d in self._cur.description]
+        return DualRow(cols, row)
+
+    def fetchone(self):
+        return self._wrap(self._cur.fetchone())
+
+    def fetchall(self):
+        if not self._cur.description:
+            return []
+        cols = [d.name for d in self._cur.description]
+        return [DualRow(cols, r) for r in self._cur.fetchall()]
+
+
+class PgConnectionWrapper:
+    """Thin wrapper around psycopg connection to match sqlite3's interface (?, context manager, lastrowid)."""
+
+    def __init__(self, conn):
+        self._conn = conn
+
+    def _translate(self, sql: str) -> str:
+        return sql.replace("?", "%s")
+
+    def execute(self, sql: str, params=()):
+        q = self._translate(sql).strip()
+        want_id = (
+            q.upper().startswith("INSERT INTO")
+            and "RETURNING" not in q.upper()
+            and "ON CONFLICT" not in q.upper()
+        )
+        cur = self._conn.cursor()
+        if want_id:
+            cur.execute(q.rstrip(";") + " RETURNING id", params)
+            row = cur.fetchone()
+            return PgCursorWrapper(cur, lastrowid=row[0] if row else None)
+        cur.execute(q, params)
+        return PgCursorWrapper(cur)
+
+    def executemany(self, sql: str, seq_of_params):
+        q = self._translate(sql)
+        cur = self._conn.cursor()
+        cur.executemany(q, seq_of_params)
+        return PgCursorWrapper(cur)
+
+    def commit(self):
+        self._conn.commit()
+
+    def rollback(self):
+        self._conn.rollback()
+
+    def close(self):
+        self._conn.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        if exc_type is None:
+            self._conn.commit()
+        else:
+            self._conn.rollback()
+        return False
+
+
 def now_ist():
     return datetime.now(IST)
 
@@ -75,7 +173,12 @@ def slugify(text: str) -> str:
     return s or "business"
 
 
-def get_db() -> sqlite3.Connection:
+def get_db():
+    if is_postgres():
+        import psycopg
+
+        conn = psycopg.connect(_database_url())
+        return PgConnectionWrapper(conn)
     os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
     con = sqlite3.connect(DB_PATH)
     con.row_factory = sqlite3.Row
@@ -85,101 +188,112 @@ def get_db() -> sqlite3.Connection:
 
 def init_db():
     con = get_db()
-    with con:
-        con.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS businesses (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                name TEXT NOT NULL,
-                slug TEXT UNIQUE NOT NULL,
-                email TEXT UNIQUE NOT NULL,
-                password_hash TEXT NOT NULL,
-                whatsapp_number TEXT DEFAULT '',
-                default_unit TEXT DEFAULT '1 kg pack',
-                accent_color TEXT DEFAULT '#0f766e',
-                order_cutoff_hour INTEGER DEFAULT 18,
-                plan TEXT DEFAULT 'Pilot',
-                created_at TEXT NOT NULL
-            );
+    pk = "SERIAL PRIMARY KEY" if is_postgres() else "INTEGER PRIMARY KEY AUTOINCREMENT"
+    real_type = "DOUBLE PRECISION" if is_postgres() else "REAL"
 
-            CREATE TABLE IF NOT EXISTS products (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                business_id INTEGER NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
-                name TEXT NOT NULL,
-                category TEXT DEFAULT 'General',
-                unit TEXT DEFAULT 'kg',
-                stock_qty REAL DEFAULT 50,
-                track_stock INTEGER DEFAULT 1,
-                active INTEGER DEFAULT 1,
-                sort_order INTEGER DEFAULT 0,
-                UNIQUE(business_id, name)
-            );
-
-            CREATE TABLE IF NOT EXISTS clients (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                business_id INTEGER NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
-                name TEXT NOT NULL,
-                phone TEXT DEFAULT '',
-                token TEXT UNIQUE NOT NULL,
-                notes TEXT DEFAULT '',
-                active INTEGER DEFAULT 1,
-                created_at TEXT NOT NULL,
-                UNIQUE(business_id, name)
-            );
-
-            CREATE TABLE IF NOT EXISTS orders (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                business_id INTEGER NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
-                client_id INTEGER REFERENCES clients(id) ON DELETE SET NULL,
-                client_name TEXT NOT NULL,
-                order_date TEXT NOT NULL,
-                status TEXT DEFAULT 'Pending',
-                source TEXT DEFAULT 'Portal',
-                notes TEXT DEFAULT '',
-                carried_forward INTEGER DEFAULT 0,
-                delivered_at TEXT DEFAULT '',
-                created_at TEXT NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS order_items (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
-                product_id INTEGER REFERENCES products(id) ON DELETE SET NULL,
-                product_name TEXT NOT NULL,
-                quantity_num REAL,
-                quantity_text TEXT NOT NULL,
-                review_note TEXT DEFAULT ''
-            );
-
-            CREATE INDEX IF NOT EXISTS idx_products_biz ON products(business_id);
-            CREATE INDEX IF NOT EXISTS idx_clients_biz ON clients(business_id);
-            CREATE INDEX IF NOT EXISTS idx_orders_biz_date ON orders(business_id, order_date);
-            CREATE INDEX IF NOT EXISTS idx_order_items_order ON order_items(order_id);
-            """
+    stmts = [
+        f"""
+        CREATE TABLE IF NOT EXISTS businesses (
+            id {pk},
+            name TEXT NOT NULL,
+            slug TEXT UNIQUE NOT NULL,
+            email TEXT UNIQUE NOT NULL,
+            password_hash TEXT NOT NULL,
+            whatsapp_number TEXT DEFAULT '',
+            default_unit TEXT DEFAULT 'kg',
+            accent_color TEXT DEFAULT '#0f766e',
+            order_cutoff_hour INTEGER DEFAULT 18,
+            plan TEXT DEFAULT 'Pilot',
+            created_at TEXT NOT NULL
         )
-        # Safe schema migrations for existing databases
-        p_cols = {r["name"] for r in con.execute("PRAGMA table_info(products)").fetchall()}
-        if "stock_qty" not in p_cols:
-            con.execute("ALTER TABLE products ADD COLUMN stock_qty REAL DEFAULT 50")
-        if "track_stock" not in p_cols:
-            con.execute("ALTER TABLE products ADD COLUMN track_stock INTEGER DEFAULT 1")
+        """,
+        f"""
+        CREATE TABLE IF NOT EXISTS products (
+            id {pk},
+            business_id INTEGER NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+            name TEXT NOT NULL,
+            category TEXT DEFAULT 'General',
+            unit TEXT DEFAULT 'kg',
+            stock_qty {real_type} DEFAULT 50,
+            track_stock INTEGER DEFAULT 1,
+            active INTEGER DEFAULT 1,
+            sort_order INTEGER DEFAULT 0,
+            UNIQUE(business_id, name)
+        )
+        """,
+        f"""
+        CREATE TABLE IF NOT EXISTS clients (
+            id {pk},
+            business_id INTEGER NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+            name TEXT NOT NULL,
+            phone TEXT DEFAULT '',
+            token TEXT UNIQUE NOT NULL,
+            notes TEXT DEFAULT '',
+            active INTEGER DEFAULT 1,
+            created_at TEXT NOT NULL,
+            UNIQUE(business_id, name)
+        )
+        """,
+        f"""
+        CREATE TABLE IF NOT EXISTS orders (
+            id {pk},
+            business_id INTEGER NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+            client_id INTEGER REFERENCES clients(id) ON DELETE SET NULL,
+            client_name TEXT NOT NULL,
+            order_date TEXT NOT NULL,
+            status TEXT DEFAULT 'Pending',
+            source TEXT DEFAULT 'Portal',
+            notes TEXT DEFAULT '',
+            carried_forward INTEGER DEFAULT 0,
+            delivered_at TEXT DEFAULT '',
+            created_at TEXT NOT NULL
+        )
+        """,
+        f"""
+        CREATE TABLE IF NOT EXISTS order_items (
+            id {pk},
+            order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+            product_id INTEGER REFERENCES products(id) ON DELETE SET NULL,
+            product_name TEXT NOT NULL,
+            quantity_num {real_type},
+            quantity_text TEXT NOT NULL,
+            review_note TEXT DEFAULT ''
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_products_biz ON products(business_id)",
+        "CREATE INDEX IF NOT EXISTS idx_clients_biz ON clients(business_id)",
+        "CREATE INDEX IF NOT EXISTS idx_orders_biz_date ON orders(business_id, order_date)",
+        "CREATE INDEX IF NOT EXISTS idx_order_items_order ON order_items(order_id)",
+    ]
 
-        b_cols = {r["name"] for r in con.execute("PRAGMA table_info(businesses)").fetchall()}
-        if "order_cutoff_hour" not in b_cols:
-            con.execute("ALTER TABLE businesses ADD COLUMN order_cutoff_hour INTEGER DEFAULT 18")
+    with con:
+        for s in stmts:
+            con.execute(s)
 
-        o_cols = {r["name"] for r in con.execute("PRAGMA table_info(orders)").fetchall()}
-        if "carried_forward" not in o_cols:
-            con.execute("ALTER TABLE orders ADD COLUMN carried_forward INTEGER DEFAULT 0")
-        if "delivered_at" not in o_cols:
-            con.execute("ALTER TABLE orders ADD COLUMN delivered_at TEXT DEFAULT ''")
-        # Normalize legacy 'Dispatched' status to 'Delivered'
+        if not is_postgres():
+            p_cols = {r["name"] for r in con.execute("PRAGMA table_info(products)").fetchall()}
+            if "stock_qty" not in p_cols:
+                con.execute("ALTER TABLE products ADD COLUMN stock_qty REAL DEFAULT 50")
+            if "track_stock" not in p_cols:
+                con.execute("ALTER TABLE products ADD COLUMN track_stock INTEGER DEFAULT 1")
+
+            b_cols = {r["name"] for r in con.execute("PRAGMA table_info(businesses)").fetchall()}
+            if "order_cutoff_hour" not in b_cols:
+                con.execute("ALTER TABLE businesses ADD COLUMN order_cutoff_hour INTEGER DEFAULT 18")
+
+            o_cols = {r["name"] for r in con.execute("PRAGMA table_info(orders)").fetchall()}
+            if "carried_forward" not in o_cols:
+                con.execute("ALTER TABLE orders ADD COLUMN carried_forward INTEGER DEFAULT 0")
+            if "delivered_at" not in o_cols:
+                con.execute("ALTER TABLE orders ADD COLUMN delivered_at TEXT DEFAULT ''")
+
         con.execute("UPDATE orders SET status = 'Delivered' WHERE status = 'Dispatched'")
+
     seed_sunetra_exim(con)
     con.close()
 
 
-def restore_order_stock(con: sqlite3.Connection, order_id: int):
+def restore_order_stock(con, order_id: int):
     """Add back stock for all tracked items in an order (used on cancel/delete/edit)."""
     items = con.execute(
         "SELECT product_id, quantity_num FROM order_items WHERE order_id = ?",
@@ -193,21 +307,22 @@ def restore_order_stock(con: sqlite3.Connection, order_id: int):
             )
 
 
-def deduct_order_stock(con: sqlite3.Connection, order_id: int):
-    """Deduct stock for all tracked items in an order (clamped at 0)."""
+def deduct_order_stock(con, order_id: int):
+    """Deduct stock for all tracked items in an order (clamped at 0, SQLite & PostgreSQL safe)."""
     items = con.execute(
         "SELECT product_id, quantity_num FROM order_items WHERE order_id = ?",
         (order_id,),
     ).fetchall()
     for it in items:
         if it["product_id"] and it["quantity_num"]:
+            q = float(it["quantity_num"])
             con.execute(
-                "UPDATE products SET stock_qty = MAX(0, stock_qty - ?) WHERE id = ? AND track_stock = 1",
-                (float(it["quantity_num"]), it["product_id"]),
+                "UPDATE products SET stock_qty = CASE WHEN stock_qty - ? < 0 THEN 0 ELSE stock_qty - ? END WHERE id = ? AND track_stock = 1",
+                (q, q, it["product_id"]),
             )
 
 
-def seed_sunetra_exim(con: sqlite3.Connection):
+def seed_sunetra_exim(con):
     existing = con.execute(
         "SELECT id FROM businesses WHERE email = ?", ("admin@sunetraexim.com",)
     ).fetchone()
@@ -227,7 +342,7 @@ def seed_sunetra_exim(con: sqlite3.Connection):
                 "admin@sunetraexim.com",
                 generate_password_hash("sunetra123"),
                 "919840000000",
-                "1 kg pack",
+                "kg",
                 "#0f766e",
                 "Pilot",
                 ts,
