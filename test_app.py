@@ -4,8 +4,9 @@ import json
 import pymupdf
 import openpyxl
 from PIL import Image, ImageDraw
+from datetime import datetime, timedelta
 from app import app
-from db import get_db
+from db import IST, get_db, now_ist, scheduled_order_date
 
 
 def _make_sample_excel() -> bytes:
@@ -171,6 +172,49 @@ def run_tests():
     assert client.get(f"/o/sunetra-exim/{new_tok}").status_code == 200
     with con:
         con.execute("UPDATE clients SET token = ? WHERE id = ?", (old_tok, cid))
+    con.close()
+
+    # 10. Night-order carry-forward & multi-day delivery queue test
+    night_dt = datetime(2026, 12, 24, 21, 30, tzinfo=IST)
+    day_dt = datetime(2026, 12, 24, 10, 0, tzinfo=IST)
+    assert scheduled_order_date(18, night_dt) == ("2026-12-25", True)
+    assert scheduled_order_date(18, day_dt) == ("2026-12-24", False)
+    assert scheduled_order_date(24, night_dt) == ("2026-12-24", False)
+
+    # Create a 3-day-old undelivered order -> verify it stays active in queue with "Carried Forward · 3d"
+    three_days_ago = (now_ist().date() - timedelta(days=3)).isoformat()
+    con = get_db()
+    with con:
+        cur = con.execute(
+            "INSERT INTO orders (business_id, client_id, client_name, order_date, status, source, notes, created_at) VALUES (1, ?, 'Route Test Client', ?, 'Pending', 'Portal', '3-day route hold', ?)",
+            (cid, three_days_ago, now_ist().isoformat(timespec="seconds")),
+        )
+        old_oid = cur.lastrowid
+        con.execute(
+            "INSERT INTO order_items (order_id, product_id, product_name, quantity_num, quantity_text, review_note) VALUES (?, ?, ?, 5, '5 kg', '')",
+            (old_oid, prod_id, prod_name),
+        )
+    con.close()
+
+    r = client.get("/dashboard")
+    assert r.status_code == 200 and b"Route Test Client" in r.data and b"Carried Forward" in r.data and b"3d" in r.data
+
+    # Export active undelivered queue Excel includes this 3-day-old order
+    r = client.get("/dashboard/export?active_only=1")
+    assert r.status_code == 200
+    wb = openpyxl.load_workbook(io.BytesIO(r.data))
+    ws = wb["Orders"]
+    clients_in_xlsx = [ws.cell(row, 2).value for row in range(2, ws.max_row + 1)]
+    assert "Route Test Client" in clients_in_xlsx
+
+    # Admin clicks Mark Delivered -> status becomes Delivered with timestamp & leaves active queue
+    r = client.post(f"/dashboard/orders/{old_oid}/deliver", follow_redirects=True)
+    assert r.status_code == 200 and b"marked as Delivered" in r.data
+    con = get_db()
+    row_after = con.execute("SELECT status, delivered_at FROM orders WHERE id = ?", (old_oid,)).fetchone()
+    assert row_after["status"] == "Delivered" and bool(row_after["delivered_at"])
+    with con:
+        con.execute("DELETE FROM orders WHERE id = ?", (old_oid,))
     con.close()
 
     # Clean up test artifacts & restore original stock

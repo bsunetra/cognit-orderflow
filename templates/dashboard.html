@@ -3,7 +3,7 @@
 <div class="page-header">
   <div>
     <h1>Orders &amp; Excel Export</h1>
-    <p>View orders grouped by date and export structured Excel sheets in one click.</p>
+    <p>Track active undelivered orders across days, mark deliveries complete, and export to Excel.</p>
   </div>
   <div style="display:flex; gap:0.55rem; flex-wrap:wrap;">
     <a class="btn btn-primary" href="{{ url_for('export_excel', **filters) }}">⬇️ Download Excel (.xlsx)</a>
@@ -21,8 +21,8 @@
     <div class="stat-value">{{ stats.packs_today | int if stats.packs_today == stats.packs_today | int else stats.packs_today }}</div>
   </div>
   <div class="stat-card">
-    <div class="stat-label">Pending Review</div>
-    <div class="stat-value" style="color:var(--warn);">{{ stats.pending_orders }}</div>
+    <div class="stat-label">Active / Undelivered</div>
+    <div class="stat-value" style="color:var(--warn);">{{ stats.active_undelivered }}</div>
   </div>
   <div class="stat-card">
     <div class="stat-label">Active Clients</div>
@@ -32,6 +32,77 @@
     <div class="stat-label">Low / Out of Stock</div>
     <div class="stat-value" style="color:{{ 'var(--danger)' if stats.low_stock > 0 else 'var(--success)' }};">{{ stats.low_stock }}</div>
   </a>
+</div>
+
+<!-- Active Deliveries Queue: stays active across days until marked Delivered -->
+<div class="card" style="padding:0; overflow:hidden; border-color:#f59e0b; border-width:2px; margin-bottom:1.15rem;">
+  <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.75rem; padding:0.9rem 1.2rem; background:#fffbeb; border-bottom:1px solid #fde68a;">
+    <div>
+      <strong style="font-size:1.02rem; color:#92400e;">🚚 Active Deliveries Queue ({{ active_deliveries|length }} Undelivered)</strong>
+      <div style="font-size:0.82rem; color:#b45309; margin-top:0.15rem;">
+        Orders stay active here across days (e.g., if a route is unavailable for 2–3 days) until you click <strong>Mark Delivered</strong>.
+      </div>
+    </div>
+    {% if active_deliveries %}
+      <a class="btn btn-secondary btn-sm" href="{{ url_for('export_excel', active_only=1) }}">⬇️ Export Active Queue (.xlsx)</a>
+    {% endif %}
+  </div>
+
+  {% if active_deliveries %}
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Order</th>
+          <th>Scheduled Date</th>
+          <th>Client</th>
+          <th>Items</th>
+          <th>Status</th>
+          <th>Delivery Action</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for o in active_deliveries %}
+        <tr>
+          <td>
+            <strong>#{{ o.id }}</strong>
+            {% if o.carried_forward %}
+              <br><span class="badge badge-Confirmed" title="Placed after night cutoff — carried forward to next day">🌙 Next-Day</span>
+            {% endif %}
+          </td>
+          <td style="white-space:nowrap;">
+            <strong>{{ format_date_dmy(o.order_date) }}</strong>
+            {% if o.days_open > 0 %}
+              <br><span class="badge badge-Pending">Carried Forward · {{ o.days_open }}d</span>
+            {% endif %}
+          </td>
+          <td>
+            <strong>{{ o.client_name }}</strong>
+            {% if o.notes %}<div style="font-size:0.8rem; color:var(--muted);">📝 {{ o.notes }}</div>{% endif %}
+          </td>
+          <td>
+            <ul style="margin:0; padding-left:1.1rem; font-size:0.86rem;">
+              {% for it in o['items'] %}
+                <li>{{ it.product_name }} — <strong>{{ it.quantity_text }}</strong></li>
+              {% endfor %}
+            </ul>
+          </td>
+          <td><span class="badge badge-{{ o.status }}">{{ o.status }}</span></td>
+          <td>
+            <form method="post" action="{{ url_for('mark_order_delivered', order_id=o.id) }}">
+              <button type="submit" class="btn btn-whatsapp btn-sm">✓ Mark Delivered</button>
+            </form>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+    <div style="padding:1.25rem; text-align:center; color:var(--success); font-size:0.9rem; font-weight:600;">
+      ✓ All active orders have been delivered!
+    </div>
+  {% endif %}
 </div>
 
 <div class="card">
@@ -55,7 +126,7 @@
     </label>
     <label class="field">Status
       <select name="status">
-        {% for s in ['All', 'Pending', 'Confirmed', 'Dispatched', 'Cancelled'] %}
+        {% for s in ['All', 'Pending', 'Confirmed', 'Delivered', 'Cancelled'] %}
           <option value="{{ s }}" {{ 'selected' if filters.status == s }}>{{ s }}</option>
         {% endfor %}
       </select>
@@ -105,7 +176,7 @@
             <th>Order</th>
             <th>Client</th>
             <th>Items (Product × Qty)</th>
-            <th>Status</th>
+            <th>Delivery Status</th>
             <th>Actions</th>
           </tr>
         </thead>
@@ -115,6 +186,9 @@
             <td>
               <strong>#{{ o.id }}</strong><br>
               <span class="badge badge-muted">{{ o.source }}</span>
+              {% if o.carried_forward %}
+                <span class="badge badge-Confirmed" title="Night order carried forward to next day">🌙 Next-Day</span>
+              {% endif %}
             </td>
             <td>
               <strong>{{ o.client_name }}</strong>
@@ -136,12 +210,20 @@
             </td>
             <td>
               <span class="badge badge-{{ o.status }}">{{ o.status }}</span>
+              {% if o.delivered_at %}
+                <div style="font-size:0.76rem; color:var(--muted); margin-top:0.2rem;">Delivered: {{ o.delivered_at }}</div>
+              {% endif %}
             </td>
             <td>
               <div style="display:flex; gap:0.4rem; align-items:center; flex-wrap:nowrap;">
+                {% if o.status in ('Pending', 'Confirmed') %}
+                  <form method="post" action="{{ url_for('mark_order_delivered', order_id=o.id) }}">
+                    <button type="submit" class="btn btn-whatsapp btn-sm" title="Mark goods delivered">✓ Delivered</button>
+                  </form>
+                {% endif %}
                 <form method="post" action="{{ url_for('update_order_status', order_id=o.id) }}" style="display:flex; gap:0.3rem;">
                   <select name="status" onchange="this.form.submit()" style="padding:0.32rem 0.5rem; font-size:0.8rem; width:auto;">
-                    {% for s in ['Pending', 'Confirmed', 'Dispatched', 'Cancelled'] %}
+                    {% for s in ['Pending', 'Confirmed', 'Delivered', 'Cancelled'] %}
                       <option value="{{ s }}" {{ 'selected' if o.status == s }}>{{ s }}</option>
                     {% endfor %}
                   </select>

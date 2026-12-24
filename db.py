@@ -52,6 +52,17 @@ def today_iso():
     return now_ist().strftime("%Y-%m-%d")
 
 
+def scheduled_order_date(cutoff_hour: int | None = 18, ref_dt: datetime | None = None) -> tuple[str, bool]:
+    """Return (YYYY-MM-DD, carried_to_next_day).
+    If current IST hour >= cutoff_hour (e.g. 18 = 6 PM), carry forward to tomorrow.
+    Pass cutoff_hour=24 or None to disable carry-forward.
+    """
+    dt = ref_dt or now_ist()
+    if cutoff_hour is not None and 0 <= cutoff_hour < 24 and dt.hour >= cutoff_hour:
+        return (dt + timedelta(days=1)).strftime("%Y-%m-%d"), True
+    return dt.strftime("%Y-%m-%d"), False
+
+
 def format_date_dmy(iso_date: str) -> str:
     try:
         return datetime.strptime(iso_date, "%Y-%m-%d").strftime("%d/%m/%Y")
@@ -86,6 +97,7 @@ def init_db():
                 whatsapp_number TEXT DEFAULT '',
                 default_unit TEXT DEFAULT '1 kg pack',
                 accent_color TEXT DEFAULT '#0f766e',
+                order_cutoff_hour INTEGER DEFAULT 18,
                 plan TEXT DEFAULT 'Pilot',
                 created_at TEXT NOT NULL
             );
@@ -124,6 +136,8 @@ def init_db():
                 status TEXT DEFAULT 'Pending',
                 source TEXT DEFAULT 'Portal',
                 notes TEXT DEFAULT '',
+                carried_forward INTEGER DEFAULT 0,
+                delivered_at TEXT DEFAULT '',
                 created_at TEXT NOT NULL
             );
 
@@ -143,12 +157,24 @@ def init_db():
             CREATE INDEX IF NOT EXISTS idx_order_items_order ON order_items(order_id);
             """
         )
-        # Safe schema migration for existing databases
-        cols = {r["name"] for r in con.execute("PRAGMA table_info(products)").fetchall()}
-        if "stock_qty" not in cols:
+        # Safe schema migrations for existing databases
+        p_cols = {r["name"] for r in con.execute("PRAGMA table_info(products)").fetchall()}
+        if "stock_qty" not in p_cols:
             con.execute("ALTER TABLE products ADD COLUMN stock_qty REAL DEFAULT 50")
-        if "track_stock" not in cols:
+        if "track_stock" not in p_cols:
             con.execute("ALTER TABLE products ADD COLUMN track_stock INTEGER DEFAULT 1")
+
+        b_cols = {r["name"] for r in con.execute("PRAGMA table_info(businesses)").fetchall()}
+        if "order_cutoff_hour" not in b_cols:
+            con.execute("ALTER TABLE businesses ADD COLUMN order_cutoff_hour INTEGER DEFAULT 18")
+
+        o_cols = {r["name"] for r in con.execute("PRAGMA table_info(orders)").fetchall()}
+        if "carried_forward" not in o_cols:
+            con.execute("ALTER TABLE orders ADD COLUMN carried_forward INTEGER DEFAULT 0")
+        if "delivered_at" not in o_cols:
+            con.execute("ALTER TABLE orders ADD COLUMN delivered_at TEXT DEFAULT ''")
+        # Normalize legacy 'Dispatched' status to 'Delivered'
+        con.execute("UPDATE orders SET status = 'Delivered' WHERE status = 'Dispatched'")
     seed_sunetra_exim(con)
     con.close()
 

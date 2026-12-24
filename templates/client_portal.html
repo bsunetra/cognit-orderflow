@@ -18,6 +18,11 @@
       <div style="font-size:0.72rem; text-transform:uppercase; letter-spacing:0.08em; color:#5eead4; font-weight:700;">Powered by Cognit OrderFlow</div>
       <h1>{{ biz.name }}</h1>
       <div class="client-tag">Ordering for <strong>{{ client.name }}</strong></div>
+      {% if biz.order_cutoff_hour is not none and biz.order_cutoff_hour < 24 %}
+        {% set hr12 = (biz.order_cutoff_hour - 12) if biz.order_cutoff_hour > 12 else biz.order_cutoff_hour %}
+        {% set ampm = 'PM' if biz.order_cutoff_hour >= 12 else 'AM' %}
+        <div style="font-size:0.78rem; color:#94a3b8; margin-top:0.35rem;">🌙 Orders placed after {{ hr12 }}:00 {{ ampm }} are automatically carried forward to next day's delivery.</div>
+      {% endif %}
     </div>
   </header>
 
@@ -122,10 +127,12 @@
       <div class="card" style="padding:1rem; margin-bottom:0.7rem;">
         <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; margin-bottom:0.45rem;">
           <div>
-            <strong>Order #{{ o.id }}</strong> · <span style="color:var(--muted); font-size:0.86rem;">{{ format_date_dmy(o.order_date) }}</span>
+            <strong>Order #{{ o.id }}</strong> · <span style="color:var(--muted); font-size:0.86rem;">Scheduled: {{ format_date_dmy(o.order_date) }}</span>
+            {% if o.carried_forward %}<span class="badge badge-Confirmed" style="margin-left:0.25rem;">Next-Day</span>{% endif %}
           </div>
           <span class="badge badge-{{ o.status }}">{{ o.status }}</span>
         </div>
+        {% if o.delivered_at %}<div style="font-size:0.78rem; color:var(--success); margin-bottom:0.4rem;">✓ Delivered on {{ o.delivered_at }}</div>{% endif %}
         <ul style="margin:0 0 0.6rem; padding-left:1.15rem; font-size:0.86rem; color:var(--text);">
           {% for it in o['items'] %}
             <li>{{ it.product_name }} × <strong>{{ it.quantity_text }}</strong></li>

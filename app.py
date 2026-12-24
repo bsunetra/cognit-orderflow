@@ -4,7 +4,7 @@ import io
 import json
 import os
 import urllib.parse
-from datetime import timedelta
+from datetime import date, timedelta
 import segno
 from flask import (
     Flask,
@@ -29,6 +29,7 @@ from db import (
     init_db,
     now_ist,
     restore_order_stock,
+    scheduled_order_date,
     slugify,
     today_iso,
 )
@@ -164,13 +165,18 @@ def logout():
 # Dashboard — Orders & Excel Export
 # ---------------------------------------------------------------------------
 
-def _fetch_filtered_orders(con, biz_id: int, date_from: str, date_to: str, status: str, client_id: str):
+def _fetch_filtered_orders(
+    con, biz_id: int, date_from: str, date_to: str, status: str, client_id: str, active_only: bool = False
+):
     sql = """
-        SELECT o.id, o.client_id, o.client_name, o.order_date, o.status, o.source, o.notes, o.created_at
+        SELECT o.id, o.client_id, o.client_name, o.order_date, o.status, o.source, o.notes,
+               o.carried_forward, o.delivered_at, o.created_at
         FROM orders o
         WHERE o.business_id = ?
     """
     params = [biz_id]
+    if active_only:
+        sql += " AND o.status IN ('Pending', 'Confirmed')"
     if date_from:
         sql += " AND o.order_date >= ?"
         params.append(date_from)
@@ -212,20 +218,26 @@ def dashboard():
 
     con = get_db()
     orders = _fetch_filtered_orders(con, biz_id, date_from, date_to, status, client_id)
+    active_deliveries = _fetch_filtered_orders(con, biz_id, "", "", "All", "", active_only=True)
     clients = con.execute(
         "SELECT id, name FROM clients WHERE business_id = ? ORDER BY name", (biz_id,)
     ).fetchall()
 
     today = today_iso()
+    today_dt = now_ist().date()
+    for ao in active_deliveries:
+        try:
+            odt = date.fromisoformat(ao["order_date"])
+            ao["days_open"] = max(0, (today_dt - odt).days)
+        except ValueError:
+            ao["days_open"] = 0
+
     stats = {
         "orders_today": con.execute(
             "SELECT COUNT(*) FROM orders WHERE business_id = ? AND order_date = ? AND status != 'Cancelled'",
             (biz_id, today),
         ).fetchone()[0],
-        "pending_orders": con.execute(
-            "SELECT COUNT(*) FROM orders WHERE business_id = ? AND status = 'Pending'",
-            (biz_id,),
-        ).fetchone()[0],
+        "active_undelivered": len(active_deliveries),
         "total_clients": len(clients),
         "active_products": con.execute(
             "SELECT COUNT(*) FROM products WHERE business_id = ? AND active = 1",
@@ -247,7 +259,6 @@ def dashboard():
     }
     con.close()
 
-    today_dt = now_ist().date()
     yesterday_iso = (today_dt - timedelta(days=1)).isoformat()
     week_ago_iso = (today_dt - timedelta(days=6)).isoformat()
 
@@ -278,6 +289,7 @@ def dashboard():
         "dashboard.html",
         active_tab="orders",
         orders=orders,
+        active_deliveries=active_deliveries,
         orders_by_date=orders_by_date,
         clients=clients,
         stats=stats,
@@ -286,11 +298,33 @@ def dashboard():
     )
 
 
+@app.route("/dashboard/orders/<int:order_id>/deliver", methods=["POST"])
+@login_required
+def mark_order_delivered(order_id):
+    con = get_db()
+    existing = con.execute(
+        "SELECT status FROM orders WHERE id = ? AND business_id = ?",
+        (order_id, g.business["id"]),
+    ).fetchone()
+    if existing:
+        ts_disp = now_ist().strftime("%d/%m/%Y %I:%M %p")
+        with con:
+            if existing["status"] == "Cancelled":
+                deduct_order_stock(con, order_id)
+            con.execute(
+                "UPDATE orders SET status = 'Delivered', delivered_at = ? WHERE id = ? AND business_id = ?",
+                (ts_disp, order_id, g.business["id"]),
+            )
+    con.close()
+    flash(f"Order #{order_id} marked as Delivered!", "success")
+    return redirect(request.referrer or url_for("dashboard"))
+
+
 @app.route("/dashboard/orders/<int:order_id>/status", methods=["POST"])
 @login_required
 def update_order_status(order_id):
     new_status = request.form.get("status", "")
-    if new_status not in ("Pending", "Confirmed", "Dispatched", "Cancelled"):
+    if new_status not in ("Pending", "Confirmed", "Delivered", "Cancelled"):
         abort(400)
     con = get_db()
     existing = con.execute(
@@ -299,14 +333,15 @@ def update_order_status(order_id):
     ).fetchone()
     if existing:
         old_status = existing["status"]
+        delivered_at = now_ist().strftime("%d/%m/%Y %I:%M %p") if new_status == "Delivered" else ""
         with con:
             if old_status != "Cancelled" and new_status == "Cancelled":
                 restore_order_stock(con, order_id)
             elif old_status == "Cancelled" and new_status != "Cancelled":
                 deduct_order_stock(con, order_id)
             con.execute(
-                "UPDATE orders SET status = ? WHERE id = ? AND business_id = ?",
-                (new_status, order_id, g.business["id"]),
+                "UPDATE orders SET status = ?, delivered_at = ? WHERE id = ? AND business_id = ?",
+                (new_status, delivered_at, order_id, g.business["id"]),
             )
     con.close()
     flash(f"Order #{order_id} marked as {new_status}.", "success")
@@ -339,10 +374,11 @@ def export_excel():
     date_to = request.args.get("to", "")
     status = request.args.get("status", "All")
     client_id = request.args.get("client", "")
+    active_only = request.args.get("active_only") == "1"
     include_pick_list = request.args.get("picklist", "1") != "0"
 
     con = get_db()
-    orders = _fetch_filtered_orders(con, biz_id, date_from, date_to, status, client_id)
+    orders = _fetch_filtered_orders(con, biz_id, date_from, date_to, status, client_id, active_only=active_only)
     con.close()
 
     flat_rows = []
@@ -751,13 +787,16 @@ def settings():
     if request.method == "POST":
         name = request.form.get("name", "").strip() or g.business["name"]
         whatsapp = "".join(ch for ch in request.form.get("whatsapp_number", "") if ch.isdigit())
-        default_unit = request.form.get("default_unit", "1 kg pack").strip() or "1 kg pack"
+        default_unit = request.form.get("default_unit", "kg").strip() or "kg"
         accent = request.form.get("accent_color", "#0f766e").strip() or "#0f766e"
+        cutoff = request.form.get("order_cutoff_hour", type=int)
+        if cutoff is None or cutoff < 0 or cutoff > 24:
+            cutoff = 18
         con = get_db()
         with con:
             con.execute(
-                "UPDATE businesses SET name = ?, whatsapp_number = ?, default_unit = ?, accent_color = ? WHERE id = ?",
-                (name, whatsapp, default_unit, accent, g.business["id"]),
+                "UPDATE businesses SET name = ?, whatsapp_number = ?, default_unit = ?, accent_color = ?, order_cutoff_hour = ? WHERE id = ?",
+                (name, whatsapp, default_unit, accent, cutoff, g.business["id"]),
             )
         con.close()
         flash("Workspace settings updated.", "success")
@@ -852,12 +891,14 @@ def client_portal(slug, token):
                     deduct_order_stock(con, edit_order_id)
                     success_msg = f"Order #{edit_order_id} updated successfully!"
                 else:
+                    cutoff_hr = biz["order_cutoff_hour"] if biz["order_cutoff_hour"] is not None else 18
+                    sched_date, is_next_day = scheduled_order_date(cutoff_hr)
                     cur = con.execute(
                         """
-                        INSERT INTO orders (business_id, client_id, client_name, order_date, status, source, notes, created_at)
-                        VALUES (?, ?, ?, ?, 'Pending', 'Portal', ?, ?)
+                        INSERT INTO orders (business_id, client_id, client_name, order_date, status, source, notes, carried_forward, created_at)
+                        VALUES (?, ?, ?, ?, 'Pending', 'Portal', ?, ?, ?)
                         """,
-                        (biz["id"], client["id"], client["name"], today_iso(), notes, ts),
+                        (biz["id"], client["id"], client["name"], sched_date, notes, 1 if is_next_day else 0, ts),
                     )
                     oid = cur.lastrowid
                     con.executemany(
@@ -865,7 +906,12 @@ def client_portal(slug, token):
                         [(oid, pid, pname, qval, qtext) for pid, pname, qval, qtext in lines],
                     )
                     deduct_order_stock(con, oid)
-                    success_msg = f"Order #{oid} placed! Thank you, {client['name']}."
+                    if is_next_day:
+                        success_msg = (
+                            f"Order #{oid} placed! Scheduled for next-day delivery on {format_date_dmy(sched_date)}."
+                        )
+                    else:
+                        success_msg = f"Order #{oid} placed! Thank you, {client['name']}."
         con.close()
         if error_msg:
             flash(error_msg[0], error_msg[1])

@@ -105,7 +105,7 @@ label.field { display: flex; flex-direction: column; gap: 0.35rem; font-size: 0.
 }
 .badge-Pending { background: var(--warn-soft); color: var(--warn); }
 .badge-Confirmed { background: var(--info-soft); color: var(--info); }
-.badge-Dispatched { background: var(--success-soft); color: var(--success); }
+.badge-Dispatched, .badge-Delivered { background: var(--success-soft); color: var(--success); }
 .badge-Cancelled { background: var(--danger-soft); color: var(--danger); }
 .badge-veg { background: #dcfce7; color: #166534; }
 .badge-nonveg { background: #fee2e2; color: #991b1b; }
