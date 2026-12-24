@@ -4,6 +4,7 @@ import io
 import json
 import os
 import urllib.parse
+from datetime import timedelta
 import segno
 from flask import (
     Flask,
@@ -246,13 +247,42 @@ def dashboard():
     }
     con.close()
 
+    today_dt = now_ist().date()
+    yesterday_iso = (today_dt - timedelta(days=1)).isoformat()
+    week_ago_iso = (today_dt - timedelta(days=6)).isoformat()
+
+    # Group orders by date (most recent date first)
+    grouped_map = {}
+    for o in orders:
+        d = o["order_date"]
+        if d not in grouped_map:
+            grouped_map[d] = {
+                "date": d,
+                "date_display": format_date_dmy(d),
+                "is_today": d == today,
+                "is_yesterday": d == yesterday_iso,
+                "orders": [],
+                "active_count": 0,
+                "total_qty": 0.0,
+            }
+        grp = grouped_map[d]
+        grp["orders"].append(o)
+        if o["status"] != "Cancelled":
+            grp["active_count"] += 1
+            for it in o["items"]:
+                if it.get("quantity_num"):
+                    grp["total_qty"] += float(it["quantity_num"])
+    orders_by_date = list(grouped_map.values())
+
     return render_template(
         "dashboard.html",
         active_tab="orders",
         orders=orders,
+        orders_by_date=orders_by_date,
         clients=clients,
         stats=stats,
         filters={"from": date_from, "to": date_to, "status": status, "client": client_id},
+        quick_dates={"today": today, "yesterday": yesterday_iso, "week_ago": week_ago_iso},
     )
 
 

@@ -173,7 +173,7 @@ label.field { display: flex; flex-direction: column; gap: 0.35rem; font-size: 0.
   margin-top: 1rem;
 }
 
-.main-content { flex: 1; padding: 1.75rem 2rem; max-width: 1240px; width: 100%; }
+.main-content { flex: 1; min-width: 0; padding: 1.75rem 1.75rem; max-width: 1240px; width: 100%; }
 .page-header {
   display: flex;
   justify-content: space-between;

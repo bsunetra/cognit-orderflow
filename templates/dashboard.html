@@ -3,7 +3,7 @@
 <div class="page-header">
   <div>
     <h1>Orders &amp; Excel Export</h1>
-    <p>Track incoming client orders and export structured sheets in one click.</p>
+    <p>View orders grouped by date and export structured Excel sheets in one click.</p>
   </div>
   <div style="display:flex; gap:0.55rem; flex-wrap:wrap;">
     <a class="btn btn-primary" href="{{ url_for('export_excel', **filters) }}">⬇️ Download Excel (.xlsx)</a>
@@ -35,6 +35,17 @@
 </div>
 
 <div class="card">
+  <div style="display:flex; gap:0.45rem; flex-wrap:wrap; margin-bottom:0.9rem;">
+    <a class="btn btn-sm {{ 'btn-primary' if not filters.from and not filters.to else 'btn-secondary' }}"
+       href="{{ url_for('dashboard', status=filters.status, client=filters.client) }}">All Dates</a>
+    <a class="btn btn-sm {{ 'btn-primary' if filters.from == quick_dates.today and filters.to == quick_dates.today else 'btn-secondary' }}"
+       href="{{ url_for('dashboard', **{'from': quick_dates.today, 'to': quick_dates.today, 'status': filters.status, 'client': filters.client}) }}">Today</a>
+    <a class="btn btn-sm {{ 'btn-primary' if filters.from == quick_dates.yesterday and filters.to == quick_dates.yesterday else 'btn-secondary' }}"
+       href="{{ url_for('dashboard', **{'from': quick_dates.yesterday, 'to': quick_dates.yesterday, 'status': filters.status, 'client': filters.client}) }}">Yesterday</a>
+    <a class="btn btn-sm {{ 'btn-primary' if filters.from == quick_dates.week_ago and filters.to == quick_dates.today else 'btn-secondary' }}"
+       href="{{ url_for('dashboard', **{'from': quick_dates.week_ago, 'to': quick_dates.today, 'status': filters.status, 'client': filters.client}) }}">Last 7 Days</a>
+  </div>
+
   <form method="get" class="form-grid">
     <label class="field">From Date
       <input type="date" name="from" value="{{ filters.from }}">
@@ -64,14 +75,34 @@
   </form>
 </div>
 
-<div class="card" style="padding:0; overflow:hidden;">
-  {% if orders %}
+{% if orders_by_date %}
+  {% for group in orders_by_date %}
+  <details class="card" style="padding:0; overflow:hidden; margin-top:1rem;" open>
+    <summary style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.75rem; padding:0.9rem 1.2rem; background:var(--surface-alt); border-bottom:1px solid var(--border); cursor:pointer; list-style:none;">
+      <div style="display:flex; align-items:center; gap:0.6rem; flex-wrap:wrap;">
+        <strong style="font-size:1.02rem;">📅 {{ group.date_display }}</strong>
+        {% if group.is_today %}
+          <span class="badge badge-Dispatched">Today</span>
+        {% elif group.is_yesterday %}
+          <span class="badge badge-Confirmed">Yesterday</span>
+        {% endif %}
+        <span style="font-size:0.85rem; color:var(--muted);">
+          {{ group.orders|length }} order{{ 's' if group.orders|length != 1 }}
+          · {{ group.total_qty|int if group.total_qty == group.total_qty|int else group.total_qty }} total units
+        </span>
+      </div>
+      <div style="display:flex; gap:0.45rem; align-items:center;">
+        <a class="btn btn-secondary btn-sm"
+           href="{{ url_for('export_excel', **{'from': group.date, 'to': group.date, 'status': filters.status, 'client': filters.client}) }}"
+           onclick="event.stopPropagation();">⬇️ Excel ({{ group.date_display }})</a>
+      </div>
+    </summary>
+
     <div class="table-wrap">
       <table>
         <thead>
           <tr>
             <th>Order</th>
-            <th>Date</th>
             <th>Client</th>
             <th>Items (Product × Qty)</th>
             <th>Status</th>
@@ -79,13 +110,12 @@
           </tr>
         </thead>
         <tbody>
-          {% for o in orders %}
+          {% for o in group.orders %}
           <tr>
             <td>
               <strong>#{{ o.id }}</strong><br>
               <span class="badge badge-muted">{{ o.source }}</span>
             </td>
-            <td style="white-space:nowrap;">{{ format_date_dmy(o.order_date) }}</td>
             <td>
               <strong>{{ o.client_name }}</strong>
               {% if o.notes %}
@@ -108,9 +138,9 @@
               <span class="badge badge-{{ o.status }}">{{ o.status }}</span>
             </td>
             <td>
-              <div style="display:flex; gap:0.4rem; align-items:center; flex-wrap:wrap;">
+              <div style="display:flex; gap:0.4rem; align-items:center; flex-wrap:nowrap;">
                 <form method="post" action="{{ url_for('update_order_status', order_id=o.id) }}" style="display:flex; gap:0.3rem;">
-                  <select name="status" onchange="this.form.submit()" style="padding:0.32rem 0.5rem; font-size:0.8rem;">
+                  <select name="status" onchange="this.form.submit()" style="padding:0.32rem 0.5rem; font-size:0.8rem; width:auto;">
                     {% for s in ['Pending', 'Confirmed', 'Dispatched', 'Cancelled'] %}
                       <option value="{{ s }}" {{ 'selected' if o.status == s }}>{{ s }}</option>
                     {% endfor %}
@@ -126,11 +156,12 @@
         </tbody>
       </table>
     </div>
-  {% else %}
-    <div style="padding:2.5rem 1.5rem; text-align:center; color:var(--muted);">
-      <p style="margin:0 0 0.75rem;">No orders match your current filters.</p>
-      <a class="btn btn-primary btn-sm" href="{{ url_for('clients') }}">Send ordering links to clients</a>
-    </div>
-  {% endif %}
-</div>
+  </details>
+  {% endfor %}
+{% else %}
+  <div class="card" style="padding:2.5rem 1.5rem; text-align:center; color:var(--muted);">
+    <p style="margin:0 0 0.75rem;">No orders match your current filters.</p>
+    <a class="btn btn-primary btn-sm" href="{{ url_for('clients') }}">Send ordering links to clients</a>
+  </div>
+{% endif %}
 {% endblock %}
