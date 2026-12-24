@@ -7,6 +7,29 @@
   </div>
 </div>
 
+{% if stock_summary is defined %}
+<div class="stats-grid" style="margin-bottom:1.15rem;">
+  <div class="stat-card">
+    <div class="stat-label">Total Available Stock</div>
+    <div class="stat-value" style="color:var(--accent);">{{ stock_summary.total_available|int if stock_summary.total_available == stock_summary.total_available|int else stock_summary.total_available }}</div>
+    <div style="font-size:0.76rem; color:var(--muted); margin-top:0.15rem;">Across all active products</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">Stock Gone Out Today</div>
+    <div class="stat-value">{{ stock_summary.out_today_total|int if stock_summary.out_today_total == stock_summary.out_today_total|int else stock_summary.out_today_total }}</div>
+    <div style="font-size:0.76rem; color:var(--muted); margin-top:0.15rem;">
+      {{ stock_summary.delivered_today|int if stock_summary.delivered_today == stock_summary.delivered_today|int else stock_summary.delivered_today }} delivered ·
+      {{ stock_summary.pending_today|int if stock_summary.pending_today == stock_summary.pending_today|int else stock_summary.pending_today }} pending
+    </div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">Low / Out of Stock</div>
+    <div class="stat-value" style="color:{{ 'var(--danger)' if stock_summary.low_stock_count > 0 else 'var(--success)' }};">{{ stock_summary.low_stock_count }}</div>
+    <div style="font-size:0.76rem; color:var(--muted); margin-top:0.15rem;">Products with ≤ 5 units left</div>
+  </div>
+</div>
+{% endif %}
+
 {% if import_preview is defined and import_preview %}
 <div class="card" style="border-color:var(--accent); border-width:2px; margin-bottom:1.15rem;">
   <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.75rem; margin-bottom:0.85rem;">
@@ -187,7 +210,8 @@
           <tr>
             <th>Product Name</th>
             <th>Category</th>
-            <th>Total Stock (Admin Only)</th>
+            <th>Available Stock</th>
+            <th>Gone Out Today</th>
             <th>Client Sees</th>
             <th>Actions</th>
           </tr>
@@ -197,6 +221,8 @@
           {% set sq = p.stock_qty or 0 %}
           {% set sq_disp = sq|int if sq == sq|int else sq %}
           {% set st_key = 'out' if sq <= 0 else ('low' if sq <= 5 else 'in') %}
+          {% set out_q = stock_summary.out_by_product.get(p.id, 0) if stock_summary is defined else 0 %}
+          {% set out_disp = out_q|int if out_q == out_q|int else out_q %}
           <tr class="inv-row" data-name="{{ p.name|lower }}" data-status="{{ st_key }}" style="{{ 'opacity:0.55;' if not p.active }}">
             <td><strong>{{ p.name }}</strong></td>
             <td>
@@ -215,6 +241,13 @@
                 <button type="button" class="step-btn" style="width:30px; height:30px; font-size:0.95rem;" onclick="adjustAdminStock({{ p.id }}, 5)" title="Add 5">+5</button>
                 <span style="font-size:0.84rem; color:var(--muted); margin-left:0.2rem;">{{ p.unit }}</span>
               </div>
+            </td>
+            <td style="white-space:nowrap;">
+              {% if out_q > 0 %}
+                <strong style="color:var(--warn);">−{{ out_disp }} {{ p.unit }}</strong>
+              {% else %}
+                <span style="color:var(--muted);">0</span>
+              {% endif %}
             </td>
             <td>
               {% if not p.active %}

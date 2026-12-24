@@ -207,6 +207,55 @@ def _fetch_filtered_orders(
     return orders
 
 
+def _stock_summary(con, biz_id: int) -> dict:
+    """Compute total available stock and stock gone out today (overall & per product)."""
+    today = today_iso()
+    today_dmy = format_date_dmy(today)
+
+    total_available = con.execute(
+        "SELECT COALESCE(SUM(stock_qty), 0) FROM products WHERE business_id = ? AND active = 1 AND track_stock = 1",
+        (biz_id,),
+    ).fetchone()[0]
+
+    low_stock_count = con.execute(
+        "SELECT COUNT(*) FROM products WHERE business_id = ? AND active = 1 AND track_stock = 1 AND stock_qty <= 5",
+        (biz_id,),
+    ).fetchone()[0]
+
+    rows_out = con.execute(
+        """
+        SELECT oi.product_id, o.status, COALESCE(SUM(oi.quantity_num), 0) AS qty
+        FROM order_items oi
+        JOIN orders o ON o.id = oi.order_id
+        WHERE o.business_id = ?
+          AND o.status != 'Cancelled'
+          AND (o.order_date = ? OR o.delivered_at LIKE ?)
+        GROUP BY oi.product_id, o.status
+        """,
+        (biz_id, today, f"{today_dmy}%"),
+    ).fetchall()
+
+    out_today_total = 0.0
+    delivered_today = 0.0
+    out_by_product = {}
+    for r in rows_out:
+        q = float(r["qty"] or 0)
+        out_today_total += q
+        if r["status"] == "Delivered":
+            delivered_today += q
+        if r["product_id"] is not None:
+            out_by_product[r["product_id"]] = out_by_product.get(r["product_id"], 0.0) + q
+
+    return {
+        "total_available": total_available,
+        "out_today_total": out_today_total,
+        "delivered_today": delivered_today,
+        "pending_today": max(0.0, out_today_total - delivered_today),
+        "low_stock_count": low_stock_count,
+        "out_by_product": out_by_product,
+    }
+
+
 @app.route("/dashboard")
 @login_required
 def dashboard():
@@ -232,6 +281,7 @@ def dashboard():
         except ValueError:
             ao["days_open"] = 0
 
+    stock_sum = _stock_summary(con, biz_id)
     stats = {
         "orders_today": con.execute(
             "SELECT COUNT(*) FROM orders WHERE business_id = ? AND order_date = ? AND status != 'Cancelled'",
@@ -243,19 +293,11 @@ def dashboard():
             "SELECT COUNT(*) FROM products WHERE business_id = ? AND active = 1",
             (biz_id,),
         ).fetchone()[0],
-        "low_stock": con.execute(
-            "SELECT COUNT(*) FROM products WHERE business_id = ? AND active = 1 AND track_stock = 1 AND stock_qty <= 5",
-            (biz_id,),
-        ).fetchone()[0],
-        "packs_today": con.execute(
-            """
-            SELECT COALESCE(SUM(oi.quantity_num), 0)
-            FROM order_items oi
-            JOIN orders o ON o.id = oi.order_id
-            WHERE o.business_id = ? AND o.order_date = ? AND o.status != 'Cancelled'
-            """,
-            (biz_id, today),
-        ).fetchone()[0],
+        "total_available_stock": stock_sum["total_available"],
+        "stock_out_today": stock_sum["out_today_total"],
+        "delivered_today": stock_sum["delivered_today"],
+        "low_stock": stock_sum["low_stock_count"],
+        "packs_today": stock_sum["out_today_total"],
     }
     con.close()
 
@@ -600,11 +642,13 @@ def products():
                         "SELECT * FROM products WHERE business_id = ? ORDER BY active DESC, sort_order, name",
                         (biz_id,),
                     ).fetchall()
+                    stock_sum = _stock_summary(con, biz_id)
                     con.close()
                     return render_template(
                         "products.html",
                         active_tab="products",
                         products=product_rows,
+                        stock_summary=stock_sum,
                         import_preview=parsed_res["items"],
                         import_filename=uploaded.filename,
                         ocr_used=parsed_res["ocr_used"],
@@ -682,8 +726,9 @@ def products():
         "SELECT * FROM products WHERE business_id = ? ORDER BY active DESC, sort_order, name",
         (biz_id,),
     ).fetchall()
+    stock_sum = _stock_summary(con, biz_id)
     con.close()
-    return render_template("products.html", active_tab="products", products=product_rows)
+    return render_template("products.html", active_tab="products", products=product_rows, stock_summary=stock_sum)
 
 
 # ---------------------------------------------------------------------------

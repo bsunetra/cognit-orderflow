@@ -12,21 +12,24 @@
 </div>
 
 <div class="stats-grid">
+  <a class="stat-card" href="{{ url_for('products') }}" style="text-decoration:none; color:inherit;">
+    <div class="stat-label">Total Available Stock</div>
+    <div class="stat-value" style="color:var(--accent);">{{ stats.total_available_stock | int if stats.total_available_stock == stats.total_available_stock | int else stats.total_available_stock }}</div>
+  </a>
   <div class="stat-card">
-    <div class="stat-label">Orders Today</div>
-    <div class="stat-value">{{ stats.orders_today }}</div>
-  </div>
-  <div class="stat-card">
-    <div class="stat-label">Total Packs Today</div>
-    <div class="stat-value">{{ stats.packs_today | int if stats.packs_today == stats.packs_today | int else stats.packs_today }}</div>
+    <div class="stat-label">Stock Gone Out Today</div>
+    <div class="stat-value">{{ stats.stock_out_today | int if stats.stock_out_today == stats.stock_out_today | int else stats.stock_out_today }}</div>
+    <div style="font-size:0.76rem; color:var(--muted); margin-top:0.15rem;">
+      {{ stats.delivered_today | int if stats.delivered_today == stats.delivered_today | int else stats.delivered_today }} delivered
+    </div>
   </div>
   <div class="stat-card">
     <div class="stat-label">Active / Undelivered</div>
     <div class="stat-value" style="color:var(--warn);">{{ stats.active_undelivered }}</div>
   </div>
   <div class="stat-card">
-    <div class="stat-label">Active Clients</div>
-    <div class="stat-value">{{ stats.total_clients }}</div>
+    <div class="stat-label">Orders Today</div>
+    <div class="stat-value">{{ stats.orders_today }}</div>
   </div>
   <a class="stat-card" href="{{ url_for('products') }}" style="text-decoration:none; color:inherit;">
     <div class="stat-label">Low / Out of Stock</div>
