@@ -217,6 +217,14 @@ def run_tests():
         con.execute("DELETE FROM orders WHERE id = ?", (old_oid,))
     con.close()
 
+    # 11. Date-Wise Stock Out Report & Excel Export test
+    r = client.get("/dashboard/stock-report")
+    assert r.status_code == 200 and b"Date-Wise Stock Out Analysis" in r.data
+    r = client.get("/dashboard/stock-report/export")
+    assert r.status_code == 200
+    wb = openpyxl.load_workbook(io.BytesIO(r.data))
+    assert wb.sheetnames == ["Date-Wise Stock Out", "Daily Totals"]
+
     # Clean up test artifacts & restore original stock
     con = get_db()
     with con:

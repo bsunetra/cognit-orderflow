@@ -24,6 +24,7 @@
         <a class="nav-link {{ 'active' if active_tab == 'orders' }}" href="{{ url_for('dashboard') }}">📦 Orders &amp; Excel</a>
         <a class="nav-link {{ 'active' if active_tab == 'clients' }}" href="{{ url_for('clients') }}">👥 Clients &amp; Links</a>
         <a class="nav-link {{ 'active' if active_tab == 'products' }}" href="{{ url_for('products') }}">📋 Catalog &amp; Stock</a>
+        <a class="nav-link {{ 'active' if active_tab == 'stock_report' }}" href="{{ url_for('stock_report') }}">📈 Stock Out Report</a>
         <a class="nav-link {{ 'active' if active_tab == 'import' }}" href="{{ url_for('whatsapp_import') }}">💬 WhatsApp Import</a>
         <a class="nav-link {{ 'active' if active_tab == 'settings' }}" href="{{ url_for('settings') }}">⚙️ Settings</a>
       </nav>

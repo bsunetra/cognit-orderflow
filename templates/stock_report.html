@@ -1,0 +1,150 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1>Date-Wise Stock Out Analysis</h1>
+    <p>Track how much stock went out on each date, broken down by product and delivery status.</p>
+  </div>
+  <div style="display:flex; gap:0.55rem; flex-wrap:wrap;">
+    <a class="btn btn-primary" href="{{ url_for('export_stock_report', **filters) }}">⬇️ Export Report (.xlsx)</a>
+    <a class="btn btn-secondary" href="{{ url_for('products') }}">Manage Live Stock</a>
+  </div>
+</div>
+
+<div class="stats-grid">
+  <div class="stat-card">
+    <div class="stat-label">Total Stock Gone Out</div>
+    <div class="stat-value" style="color:var(--accent);">{{ summary.grand_total|int if summary.grand_total == summary.grand_total|int else summary.grand_total }}</div>
+    <div style="font-size:0.76rem; color:var(--muted); margin-top:0.15rem;">Across {{ summary.days_count }} day{{ 's' if summary.days_count != 1 }}</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">Delivered Stock</div>
+    <div class="stat-value" style="color:var(--success);">{{ summary.grand_delivered|int if summary.grand_delivered == summary.grand_delivered|int else summary.grand_delivered }}</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">Pending / In-Queue</div>
+    <div class="stat-value" style="color:var(--warn);">{{ summary.grand_pending|int if summary.grand_pending == summary.grand_pending|int else summary.grand_pending }}</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">Avg Stock Out / Day</div>
+    <div class="stat-value">{{ summary.avg_per_day|int if summary.avg_per_day == summary.avg_per_day|int else summary.avg_per_day }}</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">Top Moving Product</div>
+    <div style="font-size:0.98rem; font-weight:700; margin-top:0.3rem; line-height:1.25;">{{ summary.top_product_name }}</div>
+    {% if summary.top_product_qty > 0 %}
+      <div style="font-size:0.78rem; color:var(--muted); margin-top:0.2rem;">{{ summary.top_product_qty|int if summary.top_product_qty == summary.top_product_qty|int else summary.top_product_qty }} units out</div>
+    {% endif %}
+  </div>
+</div>
+
+<div class="card">
+  <div style="display:flex; gap:0.45rem; flex-wrap:wrap; margin-bottom:0.9rem;">
+    <a class="btn btn-sm {{ 'btn-primary' if not filters.from and not filters.to else 'btn-secondary' }}"
+       href="{{ url_for('stock_report', product=filters.product, status=filters.status) }}">All Dates</a>
+    <a class="btn btn-sm {{ 'btn-primary' if filters.from == quick_dates.today and filters.to == quick_dates.today else 'btn-secondary' }}"
+       href="{{ url_for('stock_report', **{'from': quick_dates.today, 'to': quick_dates.today, 'product': filters.product, 'status': filters.status}) }}">Today</a>
+    <a class="btn btn-sm {{ 'btn-primary' if filters.from == quick_dates.week_ago and filters.to == quick_dates.today else 'btn-secondary' }}"
+       href="{{ url_for('stock_report', **{'from': quick_dates.week_ago, 'to': quick_dates.today, 'product': filters.product, 'status': filters.status}) }}">Last 7 Days</a>
+    <a class="btn btn-sm {{ 'btn-primary' if filters.from == quick_dates.month_ago and filters.to == quick_dates.today else 'btn-secondary' }}"
+       href="{{ url_for('stock_report', **{'from': quick_dates.month_ago, 'to': quick_dates.today, 'product': filters.product, 'status': filters.status}) }}">Last 30 Days</a>
+  </div>
+
+  <form method="get" class="form-grid">
+    <label class="field">From Date
+      <input type="date" name="from" value="{{ filters.from }}">
+    </label>
+    <label class="field">To Date
+      <input type="date" name="to" value="{{ filters.to }}">
+    </label>
+    <label class="field">Product
+      <select name="product">
+        <option value="">All Products</option>
+        {% for p in all_products %}
+          <option value="{{ p }}" {{ 'selected' if filters.product == p }}>{{ p }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label class="field">Delivery Status
+      <select name="status">
+        <option value="All" {{ 'selected' if filters.status == 'All' }}>All (Delivered + Pending)</option>
+        <option value="Delivered" {{ 'selected' if filters.status == 'Delivered' }}>Delivered Only</option>
+        <option value="Pending" {{ 'selected' if filters.status == 'Pending' }}>Pending / Confirmed Only</option>
+      </select>
+    </label>
+    <div style="display:flex; gap:0.45rem;">
+      <button type="submit" class="btn btn-primary" style="flex:1;">Apply</button>
+      <a href="{{ url_for('stock_report') }}" class="btn btn-secondary">Reset</a>
+    </div>
+  </form>
+</div>
+
+{% if daily_groups %}
+<div class="card">
+  <h3 style="margin:0 0 0.9rem; font-size:1rem;">Daily Stock Out Trend</h3>
+  <div style="display:flex; flex-direction:column; gap:0.55rem;">
+    {% for g in daily_groups %}
+    <div style="display:grid; grid-template-columns:105px 1fr 90px; align-items:center; gap:0.75rem; font-size:0.86rem;">
+      <strong>{{ g.date_display }}</strong>
+      <div style="background:var(--surface-alt); border-radius:999px; height:14px; overflow:hidden;">
+        <div style="width:{{ g.bar_pct }}%; min-width:6px; height:100%; background:var(--accent); border-radius:999px;"></div>
+      </div>
+      <div style="text-align:right; font-weight:700;">
+        {{ g.total_qty|int if g.total_qty == g.total_qty|int else g.total_qty }} units
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+</div>
+
+{% for g in daily_groups %}
+<details class="card" style="padding:0; overflow:hidden; margin-top:1rem;" open>
+  <summary style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.75rem; padding:0.9rem 1.2rem; background:var(--surface-alt); border-bottom:1px solid var(--border); cursor:pointer; list-style:none;">
+    <div style="display:flex; align-items:center; gap:0.65rem; flex-wrap:wrap;">
+      <strong style="font-size:1rem;">📅 {{ g.date_display }}</strong>
+      <span class="badge badge-Confirmed">{{ g.total_qty|int if g.total_qty == g.total_qty|int else g.total_qty }} total out</span>
+      <span class="badge badge-Delivered">{{ g.delivered_qty|int if g.delivered_qty == g.delivered_qty|int else g.delivered_qty }} delivered</span>
+      {% if g.pending_qty > 0 %}
+        <span class="badge badge-Pending">{{ g.pending_qty|int if g.pending_qty == g.pending_qty|int else g.pending_qty }} pending</span>
+      {% endif %}
+      <span style="font-size:0.84rem; color:var(--muted);">{{ g.order_count }} order{{ 's' if g.order_count != 1 }}</span>
+    </div>
+    <a class="btn btn-secondary btn-sm"
+       href="{{ url_for('export_stock_report', **{'from': g.date, 'to': g.date, 'product': filters.product, 'status': filters.status}) }}"
+       onclick="event.stopPropagation();">⬇️ Excel ({{ g.date_display }})</a>
+  </summary>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Product Name</th>
+          <th>Unit</th>
+          <th>Total Gone Out</th>
+          <th>Delivered</th>
+          <th>Pending</th>
+          <th>Orders</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for p in g.products %}
+        <tr>
+          <td><strong>{{ p.product_name }}</strong></td>
+          <td>{{ p.unit }}</td>
+          <td><strong>{{ p.total_qty|int if p.total_qty == p.total_qty|int else p.total_qty }}</strong></td>
+          <td style="color:var(--success);">{{ p.delivered_qty|int if p.delivered_qty == p.delivered_qty|int else p.delivered_qty }}</td>
+          <td style="color:var(--warn);">{{ p.pending_qty|int if p.pending_qty == p.pending_qty|int else p.pending_qty }}</td>
+          <td>{{ p.order_count }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</details>
+{% endfor %}
+{% else %}
+<div class="card" style="padding:2.5rem; text-align:center; color:var(--muted);">
+  No stock-out data matches the selected filters.
+</div>
+{% endif %}
+{% endblock %}

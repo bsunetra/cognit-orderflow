@@ -33,7 +33,7 @@ from db import (
     slugify,
     today_iso,
 )
-from excel_export import build_orders_workbook
+from excel_export import build_orders_workbook, build_stock_report_workbook
 from stock_importer import extract_stock_items
 from whatsapp_parser import parse_whatsapp_text
 
@@ -729,6 +729,197 @@ def products():
     stock_sum = _stock_summary(con, biz_id)
     con.close()
     return render_template("products.html", active_tab="products", products=product_rows, stock_summary=stock_sum)
+
+
+# ---------------------------------------------------------------------------
+# Dashboard — Date-Wise Stock Gone Out Analysis
+# ---------------------------------------------------------------------------
+
+def _build_datewise_stock_out(con, biz_id: int, date_from: str, date_to: str, product_filter: str, status_filter: str):
+    sql = """
+        SELECT o.order_date, o.id AS order_id, o.status, oi.product_name, oi.quantity_num, oi.quantity_text
+        FROM order_items oi
+        JOIN orders o ON o.id = oi.order_id
+        WHERE o.business_id = ? AND o.status != 'Cancelled'
+    """
+    params = [biz_id]
+    if date_from:
+        sql += " AND o.order_date >= ?"
+        params.append(date_from)
+    if date_to:
+        sql += " AND o.order_date <= ?"
+        params.append(date_to)
+    if product_filter:
+        sql += " AND LOWER(oi.product_name) = LOWER(?)"
+        params.append(product_filter)
+    if status_filter == "Delivered":
+        sql += " AND o.status = 'Delivered'"
+    elif status_filter == "Pending":
+        sql += " AND o.status IN ('Pending', 'Confirmed')"
+    sql += " ORDER BY o.order_date DESC, oi.product_name ASC"
+
+    rows = con.execute(sql, params).fetchall()
+
+    by_date = {}
+    product_totals = {}
+    grand_total = 0.0
+    grand_delivered = 0.0
+    grand_pending = 0.0
+
+    for r in rows:
+        d = r["order_date"]
+        q = float(r["quantity_num"] or 0)
+        parts = (r["quantity_text"] or "").split(" ", 1)
+        unit = parts[1].strip() if len(parts) > 1 else "units"
+        pname = r["product_name"]
+        is_del = r["status"] == "Delivered"
+
+        if d not in by_date:
+            by_date[d] = {
+                "date": d,
+                "date_display": format_date_dmy(d),
+                "total_qty": 0.0,
+                "delivered_qty": 0.0,
+                "pending_qty": 0.0,
+                "order_ids": set(),
+                "prod_map": {},
+            }
+        gday = by_date[d]
+        gday["total_qty"] += q
+        if is_del:
+            gday["delivered_qty"] += q
+            grand_delivered += q
+        else:
+            gday["pending_qty"] += q
+            grand_pending += q
+        grand_total += q
+        gday["order_ids"].add(r["order_id"])
+
+        pkey = (pname, unit)
+        if pkey not in gday["prod_map"]:
+            gday["prod_map"][pkey] = {
+                "product_name": pname,
+                "unit": unit,
+                "total_qty": 0.0,
+                "delivered_qty": 0.0,
+                "pending_qty": 0.0,
+                "order_ids": set(),
+            }
+        pm = gday["prod_map"][pkey]
+        pm["total_qty"] += q
+        if is_del:
+            pm["delivered_qty"] += q
+        else:
+            pm["pending_qty"] += q
+        pm["order_ids"].add(r["order_id"])
+
+        product_totals[pname] = product_totals.get(pname, 0.0) + q
+
+    daily_groups = []
+    max_day_qty = max((g["total_qty"] for g in by_date.values()), default=0.0)
+    for gday in by_date.values():
+        prods = []
+        for pm in sorted(gday["prod_map"].values(), key=lambda x: -x["total_qty"]):
+            prods.append(
+                {
+                    "product_name": pm["product_name"],
+                    "unit": pm["unit"],
+                    "total_qty": pm["total_qty"],
+                    "delivered_qty": pm["delivered_qty"],
+                    "pending_qty": pm["pending_qty"],
+                    "order_count": len(pm["order_ids"]),
+                }
+            )
+        daily_groups.append(
+            {
+                "date": gday["date"],
+                "date_display": gday["date_display"],
+                "total_qty": gday["total_qty"],
+                "delivered_qty": gday["delivered_qty"],
+                "pending_qty": gday["pending_qty"],
+                "order_count": len(gday["order_ids"]),
+                "bar_pct": round((gday["total_qty"] / max_day_qty) * 100, 1) if max_day_qty > 0 else 0,
+                "products": prods,
+            }
+        )
+
+    top_product = max(product_totals.items(), key=lambda kv: kv[1]) if product_totals else None
+    avg_per_day = round(grand_total / len(daily_groups), 1) if daily_groups else 0.0
+    summary = {
+        "grand_total": grand_total,
+        "grand_delivered": grand_delivered,
+        "grand_pending": grand_pending,
+        "days_count": len(daily_groups),
+        "avg_per_day": avg_per_day,
+        "top_product_name": top_product[0] if top_product else "—",
+        "top_product_qty": top_product[1] if top_product else 0,
+    }
+    return daily_groups, summary
+
+
+@app.route("/dashboard/stock-report")
+@login_required
+def stock_report():
+    biz_id = g.business["id"]
+    date_from = request.args.get("from", "")
+    date_to = request.args.get("to", "")
+    product_filter = request.args.get("product", "")
+    status_filter = request.args.get("status", "All")
+
+    con = get_db()
+    daily_groups, summary = _build_datewise_stock_out(
+        con, biz_id, date_from, date_to, product_filter, status_filter
+    )
+    all_products = [
+        r["name"]
+        for r in con.execute(
+            "SELECT DISTINCT product_name AS name FROM order_items oi JOIN orders o ON o.id = oi.order_id WHERE o.business_id = ? ORDER BY name",
+            (biz_id,),
+        ).fetchall()
+    ]
+    con.close()
+
+    today_dt = now_ist().date()
+    quick_dates = {
+        "today": today_dt.isoformat(),
+        "week_ago": (today_dt - timedelta(days=6)).isoformat(),
+        "month_ago": (today_dt - timedelta(days=29)).isoformat(),
+    }
+
+    return render_template(
+        "stock_report.html",
+        active_tab="stock_report",
+        daily_groups=daily_groups,
+        summary=summary,
+        all_products=all_products,
+        filters={"from": date_from, "to": date_to, "product": product_filter, "status": status_filter},
+        quick_dates=quick_dates,
+    )
+
+
+@app.route("/dashboard/stock-report/export")
+@login_required
+def export_stock_report():
+    biz_id = g.business["id"]
+    date_from = request.args.get("from", "")
+    date_to = request.args.get("to", "")
+    product_filter = request.args.get("product", "")
+    status_filter = request.args.get("status", "All")
+
+    con = get_db()
+    daily_groups, _ = _build_datewise_stock_out(
+        con, biz_id, date_from, date_to, product_filter, status_filter
+    )
+    con.close()
+
+    buf = build_stock_report_workbook(daily_groups, g.business["name"])
+    filename = f"{g.business['slug']}-stock-out-report-{today_iso()}.xlsx"
+    return send_file(
+        buf,
+        as_attachment=True,
+        download_name=filename,
+        mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
 
 
 # ---------------------------------------------------------------------------

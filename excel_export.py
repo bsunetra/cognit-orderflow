@@ -79,3 +79,65 @@ def build_orders_workbook(rows: list[dict], business_name: str, include_pick_lis
     wb.save(buf)
     buf.seek(0)
     return buf
+
+
+def build_stock_report_workbook(daily_groups: list[dict], business_name: str) -> io.BytesIO:
+    """Build a 2-sheet .xlsx Date-Wise Stock Out Analysis report."""
+    wb = Workbook()
+    header_fill = PatternFill("solid", fgColor="0F172A")
+    header_font = Font(name="Arial", size=10, bold=True, color="FFFFFF")
+    body_font = Font(name="Arial", size=10)
+
+    ws = wb.active
+    ws.title = "Date-Wise Stock Out"
+    ws.append(["Date", "Product Name", "Unit", "Total Gone Out", "Delivered", "Pending", "Orders"])
+    for c in ws[1]:
+        c.fill = header_fill
+        c.font = header_font
+
+    for g in daily_groups:
+        for p in g["products"]:
+            ws.append(
+                [
+                    g["date_display"],
+                    p["product_name"],
+                    p["unit"],
+                    int(p["total_qty"]) if p["total_qty"].is_integer() else round(p["total_qty"], 2),
+                    int(p["delivered_qty"]) if p["delivered_qty"].is_integer() else round(p["delivered_qty"], 2),
+                    int(p["pending_qty"]) if p["pending_qty"].is_integer() else round(p["pending_qty"], 2),
+                    p["order_count"],
+                ]
+            )
+            for c in ws[ws.max_row]:
+                c.font = body_font
+
+    for col, width in zip("ABCDEFG", (14, 36, 12, 16, 14, 14, 10)):
+        ws.column_dimensions[col].width = width
+    ws.freeze_panes = "A2"
+    ws.auto_filter.ref = ws.dimensions
+
+    ws2 = wb.create_sheet(title="Daily Totals")
+    ws2.append(["Date", "Total Stock Out", "Delivered", "Pending", "Orders"])
+    for c in ws2[1]:
+        c.fill = header_fill
+        c.font = header_font
+    for g in daily_groups:
+        ws2.append(
+            [
+                g["date_display"],
+                int(g["total_qty"]) if g["total_qty"].is_integer() else round(g["total_qty"], 2),
+                int(g["delivered_qty"]) if g["delivered_qty"].is_integer() else round(g["delivered_qty"], 2),
+                int(g["pending_qty"]) if g["pending_qty"].is_integer() else round(g["pending_qty"], 2),
+                g["order_count"],
+            ]
+        )
+        for c in ws2[ws2.max_row]:
+            c.font = body_font
+    for col, width in zip("ABCDE", (14, 18, 14, 14, 12)):
+        ws2.column_dimensions[col].width = width
+    ws2.freeze_panes = "A2"
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return buf
