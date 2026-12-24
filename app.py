@@ -19,6 +19,7 @@ from flask import (
     session,
     url_for,
 )
+from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from db import (
@@ -38,6 +39,7 @@ from stock_importer import extract_stock_items
 from whatsapp_parser import parse_whatsapp_text
 
 app = Flask(__name__)
+app.wsgi_app = ProxyFix(app.wsgi_app, x_proto=1, x_host=1)
 app.secret_key = os.environ.get("SECRET_KEY", "cognit-orderflow-dev-secret-change-in-prod")
 app.config["MAX_CONTENT_LENGTH"] = 4 * 1024 * 1024  # 4 MB max upload
 

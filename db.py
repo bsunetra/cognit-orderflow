@@ -248,61 +248,6 @@ def seed_sunetra_exim(con: sqlite3.Connection):
             products,
         )
 
-        sample_clients = [
-            ("Hotel Marina Grand", "919840111222", "marina-demo", "Morning delivery before 8 AM"),
-            ("FreshMart Cold Storage", "919840333444", "freshmart-demo", "Bulk weekly orders"),
-            ("Bayview Grill & Cafe", "919840555666", "bayview-demo", "Prefers nuggets & wings"),
-        ]
-        client_ids = {}
-        for name, phone, token, notes in sample_clients:
-            c = con.execute(
-                """
-                INSERT INTO clients (business_id, name, phone, token, notes, active, created_at)
-                VALUES (?, ?, ?, ?, ?, 1, ?)
-                """,
-                (biz_id, name, phone, token, notes, ts),
-            )
-            client_ids[name] = c.lastrowid
-
-        prod_map = {
-            r["name"]: r["id"]
-            for r in con.execute("SELECT id, name FROM products WHERE business_id = ?", (biz_id,)).fetchall()
-        }
-
-        today = today_iso()
-        # Sample order 1
-        o1 = con.execute(
-            """
-            INSERT INTO orders (business_id, client_id, client_name, order_date, status, source, notes, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (biz_id, client_ids["Hotel Marina Grand"], "Hotel Marina Grand", today, "Confirmed", "Portal", "Deliver before 8 AM", ts),
-        ).lastrowid
-        con.executemany(
-            "INSERT INTO order_items (order_id, product_id, product_name, quantity_num, quantity_text, review_note) VALUES (?, ?, ?, ?, ?, ?)",
-            [
-                (o1, prod_map["Supreme Chicken Nuggets"], "Supreme Chicken Nuggets", 10, "10", ""),
-                (o1, prod_map["Hot Crispy Chicken Wings"], "Hot Crispy Chicken Wings", 6, "6", ""),
-                (o1, prod_map["Cheese Corn Bites"], "Cheese Corn Bites", 4, "4", ""),
-            ],
-        )
-
-        # Sample order 2
-        o2 = con.execute(
-            """
-            INSERT INTO orders (business_id, client_id, client_name, order_date, status, source, notes, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (biz_id, client_ids["Bayview Grill & Cafe"], "Bayview Grill & Cafe", today, "Pending", "Portal", "", ts),
-        ).lastrowid
-        con.executemany(
-            "INSERT INTO order_items (order_id, product_id, product_name, quantity_num, quantity_text, review_note) VALUES (?, ?, ?, ?, ?, ?)",
-            [
-                (o2, prod_map["Spicy Chicken Popcorn"], "Spicy Chicken Popcorn", 5, "5", ""),
-                (o2, prod_map["Chicken Burger Patty"], "Chicken Burger Patty", 8, "8", ""),
-            ],
-        )
-
 
 def generate_client_token() -> str:
     return secrets.token_urlsafe(8)

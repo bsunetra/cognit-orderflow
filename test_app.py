@@ -50,7 +50,7 @@ def run_tests():
     )
     assert r.status_code == 200 and b"Sunetra Exim" in r.data
 
-    # 2. Admin updates stock for an active product to 20
+    # 2. Create a temporary test client & update stock for an active product to 20
     con = get_db()
     prod = con.execute(
         "SELECT id, name, stock_qty FROM products WHERE business_id = 1 AND active = 1 LIMIT 1"
@@ -58,6 +58,12 @@ def run_tests():
     prod_id = prod["id"]
     prod_name = prod["name"]
     orig_stock = prod["stock_qty"]
+    with con:
+        cur = con.execute(
+            "INSERT INTO clients (business_id, name, phone, token, notes, active, created_at) VALUES (1, '__TestClient__', '919999999999', 'test-client-tok', '', 1, ?)",
+            (now_ist().isoformat(timespec="seconds"),),
+        )
+        test_cid = cur.lastrowid
     con.close()
 
     r = client.post(
@@ -68,7 +74,7 @@ def run_tests():
     assert r.status_code == 200 and b"Updated stock levels" in r.data
 
     # 3. Client portal shows ONLY Available / Out of Stock (no exact stock numbers!)
-    r = client.get("/o/sunetra-exim/marina-demo")
+    r = client.get("/o/sunetra-exim/test-client-tok")
     assert r.status_code == 200
     assert b"Available" in r.data
     assert b"Available: 20" not in r.data
@@ -76,7 +82,7 @@ def run_tests():
 
     # 4. Ordering more than available stock is blocked WITHOUT revealing exact count
     r = client.post(
-        "/o/sunetra-exim/marina-demo",
+        "/o/sunetra-exim/test-client-tok",
         data={f"qty_{prod_id}": "25", f"unit_{prod_id}": "box", "notes": "Too big"},
         follow_redirects=True,
     )
@@ -85,7 +91,7 @@ def run_tests():
 
     # 5. Ordering 7 box succeeds & deducts stock to 13
     r = client.post(
-        "/o/sunetra-exim/marina-demo",
+        "/o/sunetra-exim/test-client-tok",
         data={f"qty_{prod_id}": "7", f"unit_{prod_id}": "box", "notes": "Test delivery"},
         follow_redirects=True,
     )
@@ -98,7 +104,7 @@ def run_tests():
     assert after_order_stock == 13, f"Expected stock 13, got {after_order_stock}"
 
     # 6. Cancel pending order -> stock restores back to 20
-    r = client.post(f"/o/sunetra-exim/marina-demo/cancel/{order_id}", follow_redirects=True)
+    r = client.post(f"/o/sunetra-exim/test-client-tok/cancel/{order_id}", follow_redirects=True)
     assert r.status_code == 200 and b"was cancelled" in r.data
     con = get_db()
     assert con.execute("SELECT stock_qty FROM products WHERE id = ?", (prod_id,)).fetchone()["stock_qty"] == 20
@@ -156,10 +162,7 @@ def run_tests():
     assert r.status_code == 200 and b"OCR Applied" in r.data
 
     # 9. QR Code & Regenerate Link test
-    con = get_db()
-    c_row = con.execute("SELECT id, token FROM clients WHERE business_id = 1 LIMIT 1").fetchone()
-    cid, old_tok = c_row["id"], c_row["token"]
-    con.close()
+    cid, old_tok = test_cid, "test-client-tok"
     qr_resp = client.get(f"/dashboard/clients/{cid}/qr")
     assert qr_resp.status_code == 200 and qr_resp.mimetype == "image/png" and len(qr_resp.data) > 200
 
@@ -170,8 +173,6 @@ def run_tests():
     assert new_tok != old_tok
     assert client.get(f"/o/sunetra-exim/{old_tok}").status_code == 404
     assert client.get(f"/o/sunetra-exim/{new_tok}").status_code == 200
-    with con:
-        con.execute("UPDATE clients SET token = ? WHERE id = ?", (old_tok, cid))
     con.close()
 
     # 10. Night-order carry-forward & multi-day delivery queue test
@@ -230,6 +231,7 @@ def run_tests():
     with con:
         con.execute("DELETE FROM orders WHERE notes = 'Test delivery'")
         con.execute("DELETE FROM products WHERE name = 'Peri Peri Chicken Strips'")
+        con.execute("DELETE FROM clients WHERE id = ?", (test_cid,))
         con.execute("UPDATE products SET stock_qty = ? WHERE id = ?", (orig_stock, prod_id))
     con.close()
     print("ALL_PRIVACY_SEARCH_AND_OCR_TESTS_PASSED")
