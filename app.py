@@ -719,6 +719,7 @@ def products():
         elif action == "save_stock":
             updates = []
             unit_updates = []
+            name_updates = []
             for key, val in request.form.items():
                 if key.startswith("stock_"):
                     pid_str = key[6:]
@@ -736,6 +737,13 @@ def products():
                     u_val = val.strip()
                     if u_val:
                         unit_updates.append((int(pid_str), u_val))
+                elif key.startswith("name_"):
+                    pid_str = key[5:]
+                    if not pid_str.isdigit():
+                        continue
+                    n_val = val.strip()
+                    if n_val:
+                        name_updates.append((int(pid_str), n_val))
             with con:
                 if updates:
                     case_clauses = " ".join("WHEN ? THEN ?" for _ in updates)
@@ -761,7 +769,25 @@ def products():
                         f"UPDATE products SET unit = CASE id {u_cases} END WHERE business_id = ? AND id IN ({u_in})",
                         u_params,
                     )
-            flash(f"Updated stock levels for {len(updates)} product(s).", "success")
+                if name_updates:
+                    existing_names = {
+                        r["id"]: r["name"]
+                        for r in con.execute("SELECT id, name FROM products WHERE business_id = ?", (biz_id,)).fetchall()
+                    }
+                    changed_names = [
+                        (pid, n_val)
+                        for pid, n_val in name_updates
+                        if pid in existing_names and existing_names[pid] != n_val
+                    ]
+                    for pid, n_val in changed_names:
+                        try:
+                            con.execute(
+                                "UPDATE products SET name = ? WHERE id = ? AND business_id = ?",
+                                (n_val, pid, biz_id),
+                            )
+                        except Exception:
+                            flash(f"Skipped renaming to '{n_val}' because that name already exists.", "warning")
+            flash(f"Saved changes for {len(updates)} product(s).", "success")
         elif action == "set_all_units":
             new_unit = request.form.get("bulk_set_unit", "box").strip() or "box"
             with con:

@@ -234,7 +234,11 @@
           {% set out_q = stock_summary.out_by_product.get(p.id, 0) if stock_summary is defined else 0 %}
           {% set out_disp = out_q|int if out_q == out_q|int else out_q %}
           <tr class="inv-row" data-name="{{ p.name|lower }}" data-status="{{ st_key }}" style="{{ 'opacity:0.55;' if not p.active }}">
-            <td><strong>{{ p.name }}</strong></td>
+            <td>
+              <input type="text" name="name_{{ p.id }}" value="{{ p.name }}" required
+                style="min-width:210px; font-weight:600; padding:0.35rem 0.55rem;"
+                oninput="this.closest('tr').dataset.name = this.value.toLowerCase()">
+            </td>
             <td>
               {% if p.category.lower() == 'veg' %}
                 <span class="badge badge-veg">Veg</span>

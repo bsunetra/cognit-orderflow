@@ -73,7 +73,7 @@ def run_tests():
         data={"action": "save_stock", f"stock_{prod_id}": "20"},
         follow_redirects=True,
     )
-    assert r.status_code == 200 and b"Updated stock levels" in r.data
+    assert r.status_code == 200 and b"Saved changes" in r.data
 
     # 5. Client signs in with wrong password -> blocked; right password -> portal
     r = shop.post("/shop/sunetra-exim/login", data={"username": "testclient", "password": "wrong"}, follow_redirects=True)
