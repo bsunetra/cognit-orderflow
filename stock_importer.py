@@ -1,7 +1,13 @@
-"""Smart Stock Importer for Cognit OrderFlow (Excel, CSV, PDF + OCR, Images)."""
+"""Smart Stock Importer for Cognit OrderFlow (Excel, CSV, PDF tables + Zero-RAM Cloud OCR / Local OCR)."""
+import base64
 import csv
+import gc
 import io
+import json
+import os
 import re
+import urllib.parse
+import urllib.request
 from difflib import SequenceMatcher
 import openpyxl
 
@@ -28,16 +34,107 @@ UNIT_NORM = {
 _ocr_engine = None
 
 
-def _get_ocr():
+def _get_local_ocr():
     global _ocr_engine
     if _ocr_engine is not None:
         return _ocr_engine
     try:
         from rapidocr_onnxruntime import RapidOCR
+
         _ocr_engine = RapidOCR()
         return _ocr_engine
     except Exception:
         return None
+
+
+def _cloud_ocr_lines(file_bytes: bytes, mime_type: str = "image/png") -> tuple[list[str], str]:
+    """Zero-RAM Cloud OCR via OCR.space API (free tier: 25,000 req/mo, works on 512MB Render free tier)."""
+    api_key = os.environ.get("OCR_SPACE_API_KEY", "helloworld").strip()
+    if not api_key:
+        return [], "No OCR_SPACE_API_KEY configured."
+    try:
+        b64 = base64.b64encode(file_bytes).decode("ascii")
+        payload = urllib.parse.urlencode(
+            {
+                "apikey": api_key,
+                "base64Image": f"data:{mime_type};base64,{b64}",
+                "language": "eng",
+                "isTable": "true",
+                "OCREngine": "2",
+            }
+        ).encode("utf-8")
+        req = urllib.request.Request(
+            "https://api.ocr.space/parse/image",
+            data=payload,
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=25) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        if data.get("IsErroredOnProcessing"):
+            err = data.get("ErrorMessage") or "Cloud OCR processing error."
+            return [], str(err)
+        lines = []
+        for parsed in data.get("ParsedResults") or []:
+            txt = parsed.get("ParsedText") or ""
+            for ln in txt.splitlines():
+                ln = ln.strip()
+                if ln:
+                    lines.append(ln)
+        return lines, ""
+    except Exception as exc:
+        return [], f"Cloud OCR unavailable ({exc})"
+
+
+def _local_ocr_lines(img_bytes: bytes) -> list[str]:
+    ocr = _get_local_ocr()
+    if ocr is None:
+        return []
+    result, _ = ocr(img_bytes)
+    if not result:
+        return []
+    boxes = []
+    for box, text, _score in result:
+        y_center = sum(pt[1] for pt in box) / 4.0
+        x_left = min(pt[0] for pt in box)
+        boxes.append((y_center, x_left, text.strip()))
+    boxes.sort(key=lambda b: (b[0], b[1]))
+
+    lines = []
+    current_line = []
+    last_y = None
+    for y, x, txt in boxes:
+        if last_y is None or abs(y - last_y) <= 18:
+            current_line.append((x, txt))
+            last_y = y if last_y is None else (last_y + y) / 2.0
+        else:
+            current_line.sort(key=lambda item: item[0])
+            lines.append(" ".join(t for _, t in current_line))
+            current_line = [(x, txt)]
+            last_y = y
+    if current_line:
+        current_line.sort(key=lambda item: item[0])
+        lines.append(" ".join(t for _, t in current_line))
+    return lines
+
+
+def _run_ocr(file_bytes: bytes, mime_type: str = "image/png") -> tuple[list[str], str]:
+    """Use zero-RAM Cloud OCR on Render/cloud (avoids 512MB OOM), with local RapidOCR fallback."""
+    on_render = bool(os.environ.get("RENDER") or os.environ.get("OCR_SPACE_API_KEY"))
+    if on_render:
+        lines, err = _cloud_ocr_lines(file_bytes, mime_type=mime_type)
+        if lines:
+            return lines, ""
+        # Fallback to local OCR only if cloud fails
+        local = _local_ocr_lines(file_bytes)
+        if local:
+            return local, ""
+        return [], err or "OCR could not extract text."
+    else:
+        local = _local_ocr_lines(file_bytes)
+        if local:
+            return local, ""
+        return _cloud_ocr_lines(file_bytes, mime_type=mime_type)
 
 
 def _norm_words(text: str) -> list[str]:
@@ -47,7 +144,6 @@ def _norm_words(text: str) -> list[str]:
 
 
 def _match_existing(raw_name: str, existing_products: list[dict]):
-    """Find best matching existing product in the business catalog."""
     q_low = raw_name.strip().lower()
     q_words = _norm_words(raw_name)
     if not q_words:
@@ -105,7 +201,6 @@ def _is_noise(name: str) -> bool:
 
 
 def _extract_from_tabular_rows(rows: list[list], default_unit: str):
-    """Detect product & quantity columns from Excel/CSV rows."""
     cleaned_rows = [
         [c for c in r] for r in rows if any(c is not None and str(c).strip() != "" for c in r)
     ]
@@ -115,8 +210,7 @@ def _extract_from_tabular_rows(rows: list[list], default_unit: str):
     name_col = qty_col = unit_col = cat_col = None
     start_idx = 0
 
-    # Check first 5 rows for header names
-    for idx, row in enumerate(cleaned_rows[:5]):
+    for idx, row in enumerate(cleaned_rows[:6]):
         headers = [str(c or "").strip().lower() for c in row]
         for ci, h in enumerate(headers):
             if any(k in h for k in ("product", "item", "description", "particular", "material", "name")):
@@ -146,7 +240,6 @@ def _extract_from_tabular_rows(rows: list[list], default_unit: str):
             if raw_name and qty is not None and qty > 0 and not _is_noise(raw_name):
                 extracted.append((raw_name, qty, unit, raw_cat or "General"))
         else:
-            # Fallback: pick first text cell as name and first numeric cell after it as quantity
             text_cells = []
             num_val = None
             unit_val = default_unit
@@ -170,20 +263,17 @@ def _extract_from_tabular_rows(rows: list[list], default_unit: str):
 
 
 def _extract_from_text_lines(lines: list[str], default_unit: str):
-    """Parse free-form PDF or OCR text lines into (product_name, qty, unit, category)."""
     extracted = []
     for raw_line in lines:
         line = re.sub(r"\s+", " ", raw_line).strip()
         if len(line) < 3:
             continue
-        # Strip leading serial numbers like "1." or "12)"
         line = re.sub(r"^\s*\d{1,3}[.)]\s+", "", line)
         if _is_noise(line):
             continue
         matches = list(UNIT_RE.finditer(line))
         if not matches:
             continue
-        # Prefer match that has an explicit unit; otherwise pick the last reasonable quantity (< 10000)
         chosen = next((m for m in matches if m.group(2)), None)
         if not chosen:
             for m in reversed(matches):
@@ -201,7 +291,6 @@ def _extract_from_text_lines(lines: list[str], default_unit: str):
         unit = UNIT_NORM.get(raw_u, default_unit)
 
         name_part = (line[: chosen.start()] + " " + line[chosen.end() :]).strip()
-        # Strip leftover currency / punctuation / trailing numbers (rates, amounts)
         name_part = re.sub(r"\b(?:rs\.?|inr|₹)\s*\d+(?:[.,]\d+)?", "", name_part, flags=re.I)
         name_part = re.sub(r"\b\d+(?:\.\d+)?\b", "", name_part)
         name_part = re.sub(r"^[\s\-:|•*]+|[\s\-:|•*]+$", "", name_part)
@@ -213,36 +302,29 @@ def _extract_from_text_lines(lines: list[str], default_unit: str):
     return extracted
 
 
-def _ocr_image_bytes(img_bytes: bytes) -> list[str]:
-    ocr = _get_ocr()
-    if ocr is None:
+def _pdf_visual_lines(page) -> list[str]:
+    """Group PDF words by visual Y coordinate so multi-column invoice rows stay on one line."""
+    words = page.get_text("words")
+    if not words:
         return []
-    result, _ = ocr(img_bytes)
-    if not result:
-        return []
-    # Group OCR boxes into visual lines by vertical Y coordinate
-    boxes = []
-    for box, text, _score in result:
-        y_center = sum(pt[1] for pt in box) / 4.0
-        x_left = min(pt[0] for pt in box)
-        boxes.append((y_center, x_left, text.strip()))
-    boxes.sort(key=lambda b: (b[0], b[1]))
-
+    # words items: (x0, y0, x1, y1, word, block_no, line_no, word_no)
+    words.sort(key=lambda w: (round(w[1] / 5) * 5, w[0]))
     lines = []
-    current_line = []
+    cur = []
     last_y = None
-    for y, x, txt in boxes:
-        if last_y is None or abs(y - last_y) <= 18:
-            current_line.append((x, txt))
+    for w in words:
+        y = (w[1] + w[3]) / 2.0
+        if last_y is None or abs(y - last_y) <= 8:
+            cur.append((w[0], w[4]))
             last_y = y if last_y is None else (last_y + y) / 2.0
         else:
-            current_line.sort(key=lambda item: item[0])
-            lines.append(" ".join(t for _, t in current_line))
-            current_line = [(x, txt)]
+            cur.sort(key=lambda item: item[0])
+            lines.append(" ".join(t for _, t in cur))
+            cur = [(w[0], w[4])]
             last_y = y
-    if current_line:
-        current_line.sort(key=lambda item: item[0])
-        lines.append(" ".join(t for _, t in current_line))
+    if cur:
+        cur.sort(key=lambda item: item[0])
+        lines.append(" ".join(t for _, t in cur))
     return lines
 
 
@@ -252,8 +334,8 @@ def extract_stock_items(
     existing_products: list[dict],
     default_unit: str = "kg",
 ) -> dict:
-    """Parse an uploaded Excel, CSV, PDF (text or scanned OCR), or image into stock updates."""
-    ext = (filename.rsplit(".", 1)[-1].lower() if "." in filename else "")
+    """Parse an uploaded Excel, CSV, PDF (tables, visual text, or OCR), or image into stock updates."""
+    ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
     ocr_used = False
     warnings = []
     raw_items = []
@@ -268,24 +350,41 @@ def extract_stock_items(
         rows = list(csv.reader(io.StringIO(text)))
         raw_items.extend(_extract_from_tabular_rows(rows, default_unit))
     elif ext == "pdf":
-        all_lines = []
         try:
             import pymupdf
 
             doc = pymupdf.open(stream=file_bytes, filetype="pdf")
             for page in doc:
-                txt = page.get_text("text").strip()
-                if len(txt) >= 25:
-                    all_lines.extend(txt.splitlines())
+                # 1. Try structured PDF tables first
+                page_found = []
+                try:
+                    tabs = page.find_tables()
+                    for t in tabs.tables:
+                        page_found.extend(_extract_from_tabular_rows(t.extract(), default_unit))
+                except Exception:
+                    pass
+
+                if page_found:
+                    raw_items.extend(page_found)
+                    continue
+
+                # 2. Try visual row-grouped text (handles multi-column PDFs cleanly)
+                vis_lines = _pdf_visual_lines(page)
+                if len(" ".join(vis_lines)) >= 25:
+                    raw_items.extend(_extract_from_text_lines(vis_lines, default_unit))
                 else:
-                    # Scanned PDF page -> render to PNG and run OCR
-                    pix = page.get_pixmap(dpi=200)
-                    ocr_lines = _ocr_image_bytes(pix.tobytes("png"))
+                    # 3. Scanned PDF page -> render at 150 DPI and run OCR
+                    pix = page.get_pixmap(dpi=150)
+                    png_bytes = pix.tobytes("png")
+                    del pix
+                    ocr_lines, err = _run_ocr(png_bytes, mime_type="image/png")
+                    del png_bytes
+                    gc.collect()
                     if ocr_lines:
                         ocr_used = True
-                        all_lines.extend(ocr_lines)
+                        raw_items.extend(_extract_from_text_lines(ocr_lines, default_unit))
                     else:
-                        warnings.append("Scanned PDF page detected, but OCR could not read text.")
+                        warnings.append(err or "Scanned PDF page detected, but OCR could not read text.")
             doc.close()
         except ImportError:
             from pypdf import PdfReader
@@ -294,20 +393,19 @@ def extract_stock_items(
             for page in reader.pages:
                 txt = (page.extract_text() or "").strip()
                 if txt:
-                    all_lines.extend(txt.splitlines())
+                    raw_items.extend(_extract_from_text_lines(txt.splitlines(), default_unit))
                 else:
-                    warnings.append("Scanned PDF page detected; install PyMuPDF + RapidOCR for OCR.")
-        raw_items.extend(_extract_from_text_lines(all_lines, default_unit))
+                    warnings.append("Scanned PDF page detected; OCR requires PyMuPDF.")
     elif ext in ("png", "jpg", "jpeg", "webp"):
-        ocr_lines = _ocr_image_bytes(file_bytes)
+        mime = "image/jpeg" if ext in ("jpg", "jpeg") else f"image/{ext}"
+        ocr_lines, err = _run_ocr(file_bytes, mime_type=mime)
         ocr_used = True
         if not ocr_lines:
-            warnings.append("OCR could not detect text in this image.")
+            warnings.append(err or "OCR could not detect text in this image.")
         raw_items.extend(_extract_from_text_lines(ocr_lines, default_unit))
     else:
         warnings.append(f"Unsupported file format '.{ext}'. Please upload .xlsx, .csv, .pdf, or an image.")
 
-    # Match against existing catalog and aggregate duplicate product mentions in the same file
     results = []
     seen_existing = {}
     for raw_name, qty, unit, cat in raw_items:
@@ -326,7 +424,7 @@ def extract_stock_items(
                 "qty": qty,
                 "unit": matched["unit"] or unit,
                 "category": matched["category"] or cat,
-                "mode": "add",  # default: add incoming stock to existing stock
+                "mode": "add",
             }
             seen_existing[pid] = item
             results.append(item)

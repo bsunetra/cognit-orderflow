@@ -43,6 +43,7 @@ app = Flask(__name__)
 app.wsgi_app = ProxyFix(app.wsgi_app, x_proto=1, x_host=1)
 app.secret_key = os.environ.get("SECRET_KEY", "cognit-orderflow-dev-secret-change-in-prod")
 app.config["MAX_CONTENT_LENGTH"] = 4 * 1024 * 1024  # 4 MB max upload
+app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 86400     # Cache static assets for 24h
 app.permanent_session_lifetime = timedelta(days=30)
 
 init_db()
@@ -50,6 +51,8 @@ init_db()
 
 @app.before_request
 def load_logged_in_business():
+    if request.endpoint == "static":
+        return
     biz_id = session.get("business_id")
     g.business = None
     if biz_id:

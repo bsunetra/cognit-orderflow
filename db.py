@@ -95,8 +95,10 @@ class PgCursorWrapper:
 class PgConnectionWrapper:
     """Thin wrapper around psycopg connection to match sqlite3's interface (?, context manager, lastrowid)."""
 
-    def __init__(self, conn):
+    def __init__(self, conn, pool=None):
         self._conn = conn
+        self._pool = pool
+        self._closed = False
 
     def _translate(self, sql: str) -> str:
         return sql.replace("?", "%s")
@@ -129,7 +131,17 @@ class PgConnectionWrapper:
         self._conn.rollback()
 
     def close(self):
-        self._conn.close()
+        if self._closed:
+            return
+        self._closed = True
+        if self._pool is not None:
+            try:
+                self._conn.rollback()
+            except Exception:
+                pass
+            self._pool.putconn(self._conn)
+        else:
+            self._conn.close()
 
     def __enter__(self):
         return self
@@ -140,6 +152,23 @@ class PgConnectionWrapper:
         else:
             self._conn.rollback()
         return False
+
+
+_pg_pool = None
+
+
+def _get_pg_pool():
+    global _pg_pool
+    if _pg_pool is None:
+        from psycopg_pool import ConnectionPool
+
+        _pg_pool = ConnectionPool(
+            conninfo=_database_url(),
+            min_size=1,
+            max_size=10,
+            open=True,
+        )
+    return _pg_pool
 
 
 def now_ist():
@@ -175,10 +204,9 @@ def slugify(text: str) -> str:
 
 def get_db():
     if is_postgres():
-        import psycopg
-
-        conn = psycopg.connect(_database_url())
-        return PgConnectionWrapper(conn)
+        pool = _get_pg_pool()
+        conn = pool.getconn()
+        return PgConnectionWrapper(conn, pool=pool)
     os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
     con = sqlite3.connect(DB_PATH)
     con.row_factory = sqlite3.Row
@@ -264,7 +292,9 @@ def init_db():
         """,
         "CREATE INDEX IF NOT EXISTS idx_products_biz ON products(business_id)",
         "CREATE INDEX IF NOT EXISTS idx_clients_biz ON clients(business_id)",
+        "CREATE INDEX IF NOT EXISTS idx_clients_biz_user ON clients(business_id, username)",
         "CREATE INDEX IF NOT EXISTS idx_orders_biz_date ON orders(business_id, order_date)",
+        "CREATE INDEX IF NOT EXISTS idx_orders_biz_status ON orders(business_id, status)",
         "CREATE INDEX IF NOT EXISTS idx_order_items_order ON order_items(order_id)",
     ]
 
