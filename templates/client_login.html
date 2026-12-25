@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ biz.name }} — Client Sign In</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  {% if biz.accent_color %}
+  <style>:root { --accent: {{ biz.accent_color }}; }</style>
+  {% endif %}
+</head>
+<body class="portal-body" style="padding-bottom:0;">
+  <div class="auth-wrap">
+    <div class="card auth-card">
+      <div style="font-size:0.75rem; font-weight:700; color:var(--accent); text-transform:uppercase; letter-spacing:0.06em; margin-bottom:0.35rem;">
+        {{ biz.name }} · Client Order Portal
+      </div>
+      <h1>Sign in to order</h1>
+      <p class="sub">Enter the username and password provided by {{ biz.name }}. Your orders remain private to your account.</p>
+
+      {% with messages = get_flashed_messages(with_categories=true) %}
+        {% if messages %}
+          <div class="flashes">
+            {% for cat, msg in messages %}
+              <div class="flash flash-{{ cat }}">{{ msg }}</div>
+            {% endfor %}
+          </div>
+        {% endif %}
+      {% endwith %}
+
+      <form method="post" class="auth-form">
+        <label class="field">Username
+          <input name="username" required autocomplete="username" autocapitalize="none" placeholder="Enter your username" value="{{ username or '' }}">
+        </label>
+        <label class="field">Password
+          <input type="password" name="password" required autocomplete="current-password" placeholder="Enter your password">
+        </label>
+        <button type="submit" class="btn btn-primary" style="margin-top:0.25rem;">Sign In &amp; View Catalog</button>
+      </form>
+
+      <p style="text-align:center; font-size:0.8rem; color:var(--muted); margin:1.25rem 0 0;">
+        Forgot your password? Contact {{ biz.name }} to reset it.<br>
+        <span style="opacity:0.75;">Powered by Cognit OrderFlow</span>
+      </p>
+    </div>
+  </div>
+</body>
+</html>

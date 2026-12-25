@@ -2,25 +2,68 @@
 {% block content %}
 <div class="page-header">
   <div>
-    <h1>Clients &amp; Private Ordering Links</h1>
-    <p>Each client gets a unique mobile link &amp; scannable QR code you can share on regular WhatsApp.</p>
+    <h1>Clients &amp; Login Accounts</h1>
+    <p>All clients use your single ordering link below with their own confidential username &amp; password.</p>
   </div>
 </div>
 
+<!-- 1 Shared Business Ordering Link Banner -->
+<div class="card" style="background:#0f172a; color:#e2e8f0; border-color:#1e293b; margin-bottom:1.15rem;">
+  <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:1rem;">
+    <div style="min-width:0; flex:1;">
+      <div style="font-size:0.74rem; text-transform:uppercase; letter-spacing:0.08em; color:#5eead4; font-weight:700;">Shared Client Ordering Link</div>
+      <div style="font-size:1.05rem; font-weight:700; color:#fff; margin:0.25rem 0; word-break:break-all;">{{ shop_url }}</div>
+      <div style="font-size:0.82rem; color:#94a3b8;">Share this one link on your website or WhatsApp. Each client signs in with their own username &amp; password.</div>
+    </div>
+    <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
+      <button type="button" class="btn btn-primary btn-sm" onclick="copyText('{{ shop_url }}', 'Shared ordering link copied!')">Copy Link</button>
+      <button type="button" class="btn btn-secondary btn-sm" onclick="openShopQrModal()">QR Code</button>
+      <a class="btn btn-secondary btn-sm" href="{{ shop_url }}" target="_blank" rel="noopener">Open Portal</a>
+    </div>
+  </div>
+</div>
+
+{% if new_creds %}
+<div class="card" style="border:2px solid var(--success); background:#f0fdf4; margin-bottom:1.15rem;">
+  <div style="display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:1rem;">
+    <div>
+      <div style="font-size:0.75rem; text-transform:uppercase; letter-spacing:0.06em; color:var(--success); font-weight:700;">New Login Credentials (Shown Once)</div>
+      <h3 style="margin:0.25rem 0 0.5rem;">{{ new_creds.name }}</h3>
+      <div style="font-size:0.9rem; line-height:1.7;">
+        <strong>Ordering Link:</strong> <code>{{ new_creds.shop_url }}</code><br>
+        <strong>Username:</strong> <code>{{ new_creds.username }}</code><br>
+        <strong>Temporary Password:</strong> <code style="background:#dcfce7; padding:0.15rem 0.45rem; border-radius:4px; font-weight:700;">{{ new_creds.password }}</code>
+      </div>
+      <div style="font-size:0.8rem; color:var(--muted); margin-top:0.4rem;">The client can change their password anytime after signing in.</div>
+    </div>
+    <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
+      <button type="button" class="btn btn-secondary btn-sm" onclick='copyText({{ new_creds.copy_text|tojson }}, "Login details copied!")'>📋 Copy Details</button>
+      <a class="btn btn-whatsapp btn-sm" href="{{ new_creds.whatsapp_url }}" target="_blank" rel="noopener">Send on WhatsApp</a>
+    </div>
+  </div>
+</div>
+{% endif %}
+
 <div class="card">
-  <h3 style="margin:0 0 0.85rem; font-size:1rem;">Add New Client</h3>
+  <h3 style="margin:0 0 0.85rem; font-size:1rem;">Add New Client Account</h3>
   <form method="post" class="form-grid">
     <input type="hidden" name="action" value="add">
     <label class="field">Client / Shop Name *
       <input name="name" required placeholder="e.g., Hotel Saravana Grand">
     </label>
-    <label class="field">WhatsApp Number (with country code)
+    <label class="field">WhatsApp Number
       <input name="phone" placeholder="e.g., 919840123456">
+    </label>
+    <label class="field">Username (optional — auto-created)
+      <input name="username" autocapitalize="none" placeholder="e.g., saravana">
+    </label>
+    <label class="field">Initial Password (optional — auto-created)
+      <input name="password" placeholder="Leave blank to auto-generate">
     </label>
     <label class="field">Notes (optional)
       <input name="notes" placeholder="e.g., Morning delivery before 8 AM">
     </label>
-    <button type="submit" class="btn btn-primary">+ Create Client Link</button>
+    <button type="submit" class="btn btn-primary">+ Create Client Login</button>
   </form>
 </div>
 
@@ -31,8 +74,8 @@
       <thead>
         <tr>
           <th>Client</th>
+          <th>Username</th>
           <th>Orders</th>
-          <th>Personal Ordering Link</th>
           <th>Actions</th>
         </tr>
       </thead>
@@ -44,24 +87,20 @@
             {% if c.phone %}<div style="font-size:0.8rem; color:var(--muted);">📞 +{{ c.phone }}</div>{% endif %}
             {% if c.notes %}<div style="font-size:0.8rem; color:var(--muted);">{{ c.notes }}</div>{% endif %}
           </td>
+          <td>
+            <code style="font-size:0.88rem; font-weight:600;">{{ c.username or '—' }}</code>
+          </td>
           <td style="white-space:nowrap;">
             <strong>{{ c.order_count }}</strong> orders
             {% if c.last_order_date %}<div style="font-size:0.78rem; color:var(--muted);">Last: {{ format_date_dmy(c.last_order_date) }}</div>{% endif %}
           </td>
           <td>
-            <code style="font-size:0.8rem; word-break:break-all; color:var(--text);">{{ c.order_url }}</code>
-          </td>
-          <td>
             <div style="display:flex; gap:0.4rem; flex-wrap:wrap;">
-              <button type="button" class="btn btn-secondary btn-sm" onclick="copyText('{{ c.order_url }}', 'Client link copied!')">Copy Link</button>
-              <a class="btn btn-whatsapp btn-sm" href="{{ c.whatsapp_share_url }}" target="_blank" rel="noopener">WhatsApp</a>
-              <button type="button" class="btn btn-secondary btn-sm"
-                onclick='openQrModal({{ c.id }}, {{ c.name|tojson }}, {{ c.order_url|tojson }})'>QR Code</button>
-              <a class="btn btn-secondary btn-sm" href="{{ c.order_url }}" target="_blank" rel="noopener">Preview</a>
-              <form method="post" onsubmit="return confirm('Generate a brand-new link for {{ c.name }}? Their old link will stop working immediately.');">
-                <input type="hidden" name="action" value="regenerate">
+              <a class="btn btn-whatsapp btn-sm" href="{{ c.whatsapp_share_url }}" target="_blank" rel="noopener">WhatsApp Link</a>
+              <form method="post" onsubmit="return confirm('Reset password for {{ c.name }}? A new temporary password will be generated.');">
+                <input type="hidden" name="action" value="reset_password">
                 <input type="hidden" name="client_id" value="{{ c.id }}">
-                <button type="submit" class="btn btn-secondary btn-sm" title="Invalidate old link and generate a new one">↻ Regenerate</button>
+                <button type="submit" class="btn btn-secondary btn-sm">🔑 Reset Password</button>
               </form>
               <form method="post" onsubmit="return confirm('Remove client {{ c.name }}? Existing orders stay saved.');">
                 <input type="hidden" name="action" value="delete">
@@ -76,21 +115,21 @@
     </table>
   </div>
   {% else %}
-    <div style="padding:2rem; text-align:center; color:var(--muted);">No clients added yet. Add your first client above to generate their link.</div>
+    <div style="padding:2rem; text-align:center; color:var(--muted);">No clients added yet. Create your first client login above!</div>
   {% endif %}
 </div>
 
-<!-- QR Code Modal -->
+<!-- Shared Shop QR Code Modal -->
 <div id="qr-modal" style="display:none; position:fixed; inset:0; background:rgba(15,23,42,0.55); z-index:100; align-items:center; justify-content:center; padding:1rem;" onclick="if(event.target===this) closeQrModal()">
   <div class="card" style="max-width:380px; width:100%; text-align:center; padding:1.5rem;">
     <div style="font-size:0.75rem; text-transform:uppercase; letter-spacing:0.06em; color:var(--accent); font-weight:700;">{{ current_business.name }}</div>
-    <h3 id="qr-client-name" style="margin:0.25rem 0 0.75rem;"></h3>
+    <h3 style="margin:0.25rem 0 0.75rem;">Client Order Portal QR</h3>
     <div style="background:#fff; padding:0.75rem; border:1px solid var(--border); border-radius:10px; display:inline-block; margin-bottom:0.75rem;">
-      <img id="qr-img" src="" alt="Client QR Code" style="width:210px; height:210px; display:block;">
+      <img id="qr-img" src="" alt="Shop QR Code" style="width:210px; height:210px; display:block;">
     </div>
-    <div id="qr-url-text" style="font-size:0.76rem; color:var(--muted); word-break:break-all; margin-bottom:1rem;"></div>
+    <div style="font-size:0.76rem; color:var(--muted); word-break:break-all; margin-bottom:1rem;">{{ shop_url }}</div>
     <div style="display:flex; gap:0.5rem; justify-content:center; flex-wrap:wrap;">
-      <a id="qr-download-btn" class="btn btn-primary btn-sm" href="#">⬇️ Download PNG</a>
+      <a class="btn btn-primary btn-sm" href="{{ url_for('shop_qr', download=1) }}">⬇️ Download PNG</a>
       <button type="button" class="btn btn-secondary btn-sm" onclick="window.print()">🖨️ Print</button>
       <button type="button" class="btn btn-secondary btn-sm" onclick="closeQrModal()">Close</button>
     </div>
@@ -100,12 +139,8 @@
 
 {% block scripts %}
 <script>
-function openQrModal(clientId, clientName, orderUrl) {
-  document.getElementById('qr-client-name').textContent = clientName;
-  document.getElementById('qr-url-text').textContent = orderUrl;
-  const qrUrl = `/dashboard/clients/${clientId}/qr?t=${Date.now()}`;
-  document.getElementById('qr-img').src = qrUrl;
-  document.getElementById('qr-download-btn').href = `/dashboard/clients/${clientId}/qr?download=1`;
+function openShopQrModal() {
+  document.getElementById('qr-img').src = `/dashboard/shop-qr?t=${Date.now()}`;
   document.getElementById('qr-modal').style.display = 'flex';
 }
 function closeQrModal() {

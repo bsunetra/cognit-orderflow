@@ -26,6 +26,7 @@ from db import (
     deduct_order_stock,
     format_date_dmy,
     generate_client_token,
+    generate_temp_password,
     get_db,
     init_db,
     now_ist,
@@ -42,6 +43,7 @@ app = Flask(__name__)
 app.wsgi_app = ProxyFix(app.wsgi_app, x_proto=1, x_host=1)
 app.secret_key = os.environ.get("SECRET_KEY", "cognit-orderflow-dev-secret-change-in-prod")
 app.config["MAX_CONTENT_LENGTH"] = 4 * 1024 * 1024  # 4 MB max upload
+app.permanent_session_lifetime = timedelta(days=30)
 
 init_db()
 
@@ -458,6 +460,8 @@ def export_excel():
 @login_required
 def clients():
     biz_id = g.business["id"]
+    base = request.url_root.rstrip("/")
+    shop_url = f"{base}/shop/{g.business['slug']}"
     con = get_db()
     if request.method == "POST":
         action = request.form.get("action", "add")
@@ -465,30 +469,71 @@ def clients():
             name = request.form.get("name", "").strip()
             phone = "".join(ch for ch in request.form.get("phone", "") if ch.isdigit())
             notes = request.form.get("notes", "").strip()
+            raw_user = request.form.get("username", "").strip().lower()
+            raw_pass = request.form.get("password", "").strip()
             if not name:
                 flash("Client name is required.", "error")
             else:
+                base_u = slugify(raw_user or name).replace("-", "")[:18] or "client"
+                username = base_u
+                n = 2
+                while con.execute(
+                    "SELECT 1 FROM clients WHERE business_id = ? AND LOWER(username) = LOWER(?)",
+                    (biz_id, username),
+                ).fetchone():
+                    username = f"{base_u}{n}"
+                    n += 1
+                temp_pass = raw_pass if len(raw_pass) >= 4 else generate_temp_password()
                 try:
                     with con:
                         con.execute(
                             """
-                            INSERT INTO clients (business_id, name, phone, token, notes, created_at)
-                            VALUES (?, ?, ?, ?, ?, ?)
+                            INSERT INTO clients (business_id, name, username, password_hash, phone, token, notes, created_at)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                             """,
-                            (biz_id, name, phone, generate_client_token(), notes, now_ist().isoformat(timespec="seconds")),
+                            (
+                                biz_id,
+                                name,
+                                username,
+                                generate_password_hash(temp_pass),
+                                phone,
+                                generate_client_token(),
+                                notes,
+                                now_ist().isoformat(timespec="seconds"),
+                            ),
                         )
-                    flash(f"Added client '{name}' with a private ordering link.", "success")
+                    session["new_client_creds"] = {
+                        "name": name,
+                        "username": username,
+                        "password": temp_pass,
+                        "phone": phone,
+                        "shop_url": shop_url,
+                    }
+                    flash(f"Created login for '{name}' (Username: {username}). Share their credentials below.", "success")
                 except Exception:
                     flash(f"A client named '{name}' already exists.", "error")
-        elif action == "regenerate":
+        elif action == "reset_password":
             cid = request.form.get("client_id", type=int)
-            new_tok = generate_client_token()
-            with con:
-                con.execute(
-                    "UPDATE clients SET token = ? WHERE id = ? AND business_id = ?",
-                    (new_tok, cid, biz_id),
-                )
-            flash("Generated a new private link. The client's old link is now disabled.", "success")
+            crow = con.execute(
+                "SELECT id, name, username, phone FROM clients WHERE id = ? AND business_id = ?",
+                (cid, biz_id),
+            ).fetchone()
+            if crow:
+                username = crow["username"] or slugify(crow["name"]).replace("-", "")[:18]
+                temp_pass = generate_temp_password()
+                with con:
+                    con.execute(
+                        "UPDATE clients SET username = ?, password_hash = ? WHERE id = ? AND business_id = ?",
+                        (username, generate_password_hash(temp_pass), cid, biz_id),
+                    )
+                session["new_client_creds"] = {
+                    "name": crow["name"],
+                    "username": username,
+                    "password": temp_pass,
+                    "phone": crow["phone"] or "",
+                    "shop_url": shop_url,
+                }
+                flash(f"Password reset for '{crow['name']}'. Share the new temporary password below.", "success")
         elif action == "delete":
             cid = request.form.get("client_id", type=int)
             with con:
@@ -511,17 +556,55 @@ def clients():
     con.close()
 
     client_list = []
-    base = request.url_root.rstrip("/")
     for r in rows:
         d = dict(r)
-        order_url = f"{base}/o/{g.business['slug']}/{d['token']}"
-        d["order_url"] = order_url
-        msg = f"Hi {d['name']}, please place your {g.business['name']} order using your personal link: {order_url}"
+        msg = (
+            f"Hi {d['name']}, please place your {g.business['name']} orders here:\n"
+            f"Link: {shop_url}\n"
+            f"Username: {d.get('username') or ''}\n"
+            f"(Use your password to sign in. You can change your password anytime after logging in.)"
+        )
         wa_base = f"https://wa.me/{d['phone']}" if d["phone"] else "https://wa.me/"
         d["whatsapp_share_url"] = f"{wa_base}?text={urllib.parse.quote(msg)}"
         client_list.append(d)
 
-    return render_template("clients.html", active_tab="clients", clients=client_list)
+    new_creds = session.pop("new_client_creds", None)
+    if new_creds:
+        cmsg = (
+            f"Hi {new_creds['name']}, your {g.business['name']} ordering account is ready!\n"
+            f"Ordering Link: {new_creds['shop_url']}\n"
+            f"Username: {new_creds['username']}\n"
+            f"Password: {new_creds['password']}\n"
+            f"(You can change your password anytime after signing in.)"
+        )
+        wa_base = f"https://wa.me/{new_creds['phone']}" if new_creds["phone"] else "https://wa.me/"
+        new_creds["whatsapp_url"] = f"{wa_base}?text={urllib.parse.quote(cmsg)}"
+        new_creds["copy_text"] = cmsg
+
+    return render_template(
+        "clients.html",
+        active_tab="clients",
+        clients=client_list,
+        shop_url=shop_url,
+        new_creds=new_creds,
+    )
+
+
+@app.route("/dashboard/shop-qr")
+@login_required
+def shop_qr():
+    shop_url = f"{request.url_root.rstrip('/')}/shop/{g.business['slug']}"
+    qr = segno.make(shop_url, error="m")
+    buf = io.BytesIO()
+    qr.save(buf, kind="png", scale=8, border=2, dark="#0f172a")
+    buf.seek(0)
+    as_dl = request.args.get("download") == "1"
+    return send_file(
+        buf,
+        mimetype="image/png",
+        as_attachment=as_dl,
+        download_name=f"{g.business['slug']}-order-portal-qr.png",
+    )
 
 
 @app.route("/dashboard/clients/<int:client_id>/qr")
@@ -1043,23 +1126,110 @@ def settings():
 
 
 # ---------------------------------------------------------------------------
-# Client Mobile Ordering Portal (Public per private token)
+# Client Ordering Portal — 1 Shared Link per Business + Client Login
 # ---------------------------------------------------------------------------
 
+def _get_logged_in_client(con, biz_id: int):
+    cid = session.get("client_id")
+    cbiz = session.get("client_business_id")
+    if not cid or cbiz != biz_id:
+        return None
+    return con.execute(
+        "SELECT * FROM clients WHERE id = ? AND business_id = ? AND active = 1",
+        (cid, biz_id),
+    ).fetchone()
+
+
 @app.route("/o/<slug>/<token>", methods=["GET", "POST"])
-def client_portal(slug, token):
+def legacy_client_link(slug, token):
+    """Redirect legacy direct token links to the password-protected shop login."""
+    return redirect(url_for("shop_login", slug=slug))
+
+
+@app.route("/shop/<slug>/login", methods=["GET", "POST"])
+def shop_login(slug):
     con = get_db()
     biz = con.execute("SELECT * FROM businesses WHERE slug = ?", (slug,)).fetchone()
     if not biz:
         con.close()
         abort(404)
-    client = con.execute(
-        "SELECT * FROM clients WHERE business_id = ? AND token = ? AND active = 1",
-        (biz["id"], token),
-    ).fetchone()
-    if not client:
+
+    if _get_logged_in_client(con, biz["id"]):
+        con.close()
+        return redirect(url_for("shop_portal", slug=slug))
+
+    if request.method == "POST":
+        username = request.form.get("username", "").strip().lower()
+        password = request.form.get("password", "")
+        c = con.execute(
+            "SELECT * FROM clients WHERE business_id = ? AND LOWER(username) = ? AND active = 1",
+            (biz["id"], username),
+        ).fetchone()
+        con.close()
+        if c and c["password_hash"] and check_password_hash(c["password_hash"], password):
+            session.permanent = True
+            session["client_id"] = c["id"]
+            session["client_business_id"] = biz["id"]
+            return redirect(url_for("shop_portal", slug=slug))
+        flash("Invalid username or password.", "error")
+        return render_template("client_login.html", biz=biz, username=username)
+
+    con.close()
+    return render_template("client_login.html", biz=biz, username="")
+
+
+@app.route("/shop/<slug>/logout", methods=["POST"])
+def shop_logout(slug):
+    session.pop("client_id", None)
+    session.pop("client_business_id", None)
+    flash("You have been signed out.", "info")
+    return redirect(url_for("shop_login", slug=slug))
+
+
+@app.route("/shop/<slug>/password", methods=["POST"])
+def shop_change_password(slug):
+    con = get_db()
+    biz = con.execute("SELECT * FROM businesses WHERE slug = ?", (slug,)).fetchone()
+    if not biz:
         con.close()
         abort(404)
+    client = _get_logged_in_client(con, biz["id"])
+    if not client:
+        con.close()
+        return redirect(url_for("shop_login", slug=slug))
+
+    current_pw = request.form.get("current_password", "")
+    new_pw = request.form.get("new_password", "")
+    confirm_pw = request.form.get("confirm_password", "")
+
+    if not check_password_hash(client["password_hash"], current_pw):
+        flash("Current password is incorrect.", "error")
+    elif len(new_pw) < 6:
+        flash("New password must be at least 6 characters.", "error")
+    elif new_pw != confirm_pw:
+        flash("New password and confirmation do not match.", "error")
+    else:
+        with con:
+            con.execute(
+                "UPDATE clients SET password_hash = ? WHERE id = ?",
+                (generate_password_hash(new_pw), client["id"]),
+            )
+        flash("Your password has been updated successfully!", "success")
+    con.close()
+    return redirect(url_for("shop_portal", slug=slug))
+
+
+@app.route("/shop/<slug>", methods=["GET", "POST"])
+def shop_portal(slug):
+    con = get_db()
+    biz = con.execute("SELECT * FROM businesses WHERE slug = ?", (slug,)).fetchone()
+    if not biz:
+        con.close()
+        abort(404)
+    client = _get_logged_in_client(con, biz["id"])
+    if not client:
+        con.close()
+        return redirect(url_for("shop_login", slug=slug))
 
     products_rows = con.execute(
         "SELECT * FROM products WHERE business_id = ? AND active = 1 ORDER BY sort_order, name",
@@ -1085,7 +1255,7 @@ def client_portal(slug, token):
         if not lines:
             flash("Please enter a quantity for at least one product.", "error")
             con.close()
-            return redirect(url_for("client_portal", slug=slug, token=token))
+            return redirect(url_for("shop_portal", slug=slug))
 
         ts = now_ist().isoformat(timespec="seconds")
         error_msg = None
@@ -1153,11 +1323,11 @@ def client_portal(slug, token):
         con.close()
         if error_msg:
             flash(error_msg[0], error_msg[1])
-            return redirect(url_for("client_portal", slug=slug, token=token))
+            return redirect(url_for("shop_portal", slug=slug))
         flash(success_msg, "success")
-        return redirect(url_for("client_portal", slug=slug, token=token, placed="1"))
+        return redirect(url_for("shop_portal", slug=slug, placed="1"))
 
-    # Recent orders for this client + last order quantities/units for "Repeat Last Order"
+    # Recent orders ONLY for this authenticated client
     recent_orders = [
         dict(r)
         for r in con.execute(
@@ -1197,20 +1367,17 @@ def client_portal(slug, token):
     )
 
 
-@app.route("/o/<slug>/<token>/cancel/<int:order_id>", methods=["POST"])
-def client_cancel_order(slug, token, order_id):
+@app.route("/shop/<slug>/cancel/<int:order_id>", methods=["POST"])
+def shop_cancel_order(slug, order_id):
     con = get_db()
-    client = con.execute(
-        """
-        SELECT c.id FROM clients c
-        JOIN businesses b ON b.id = c.business_id
-        WHERE b.slug = ? AND c.token = ?
-        """,
-        (slug, token),
-    ).fetchone()
-    if not client:
+    biz = con.execute("SELECT id FROM businesses WHERE slug = ?", (slug,)).fetchone()
+    if not biz:
         con.close()
         abort(404)
+    client = _get_logged_in_client(con, biz["id"])
+    if not client:
+        con.close()
+        return redirect(url_for("shop_login", slug=slug))
     with con:
         cur = con.execute(
             "UPDATE orders SET status = 'Cancelled' WHERE id = ? AND client_id = ? AND status = 'Pending'",
@@ -1223,7 +1390,7 @@ def client_cancel_order(slug, token, order_id):
         flash(f"Order #{order_id} was cancelled.", "info")
     else:
         flash("This order can no longer be cancelled.", "warning")
-    return redirect(url_for("client_portal", slug=slug, token=token))
+    return redirect(url_for("shop_portal", slug=slug))
 
 
 if __name__ == "__main__":

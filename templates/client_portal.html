@@ -14,15 +14,23 @@
 </head>
 <body class="portal-body">
   <header class="portal-header">
-    <div class="portal-inner">
-      <div style="font-size:0.72rem; text-transform:uppercase; letter-spacing:0.08em; color:#5eead4; font-weight:700;">Powered by Cognit OrderFlow</div>
-      <h1>{{ biz.name }}</h1>
-      <div class="client-tag">Ordering for <strong>{{ client.name }}</strong></div>
-      {% if biz.order_cutoff_hour is not none and biz.order_cutoff_hour < 24 %}
-        {% set hr12 = (biz.order_cutoff_hour - 12) if biz.order_cutoff_hour > 12 else biz.order_cutoff_hour %}
-        {% set ampm = 'PM' if biz.order_cutoff_hour >= 12 else 'AM' %}
-        <div style="font-size:0.78rem; color:#94a3b8; margin-top:0.35rem;">🌙 Orders placed after {{ hr12 }}:00 {{ ampm }} are automatically carried forward to next day's delivery.</div>
-      {% endif %}
+    <div class="portal-inner" style="display:flex; justify-content:space-between; align-items:flex-start; gap:0.75rem; flex-wrap:wrap;">
+      <div>
+        <div style="font-size:0.72rem; text-transform:uppercase; letter-spacing:0.08em; color:#5eead4; font-weight:700;">Powered by Cognit OrderFlow</div>
+        <h1>{{ biz.name }}</h1>
+        <div class="client-tag">Signed in as <strong>{{ client.name }}</strong> ({{ client.username }})</div>
+        {% if biz.order_cutoff_hour is not none and biz.order_cutoff_hour < 24 %}
+          {% set hr12 = (biz.order_cutoff_hour - 12) if biz.order_cutoff_hour > 12 else biz.order_cutoff_hour %}
+          {% set ampm = 'PM' if biz.order_cutoff_hour >= 12 else 'AM' %}
+          <div style="font-size:0.78rem; color:#94a3b8; margin-top:0.35rem;">🌙 Orders placed after {{ hr12 }}:00 {{ ampm }} are automatically carried forward to next day's delivery.</div>
+        {% endif %}
+      </div>
+      <div style="display:flex; gap:0.4rem; flex-wrap:wrap;">
+        <button type="button" class="btn btn-secondary btn-sm" style="background:rgba(255,255,255,0.12); color:#fff; border-color:rgba(255,255,255,0.2);" onclick="document.getElementById('pw-modal').style.display='flex'">🔑 Change Password</button>
+        <form method="post" action="{{ url_for('shop_logout', slug=biz.slug) }}">
+          <button type="submit" class="btn btn-secondary btn-sm" style="background:rgba(255,255,255,0.08); color:#cbd5e1; border-color:rgba(255,255,255,0.16);">Sign Out</button>
+        </form>
+      </div>
     </div>
   </header>
 
@@ -143,7 +151,7 @@
         <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
           <button type="button" class="btn btn-secondary btn-sm"
             onclick='loadOrderForEdit({{ o.id }}, {{ o.notes|tojson }}, {{ o["items"]|tojson }})'>Edit Order</button>
-          <form method="post" action="{{ url_for('client_cancel_order', slug=biz.slug, token=client.token, order_id=o.id) }}" onsubmit="return confirm('Cancel Order #{{ o.id }}?');">
+          <form method="post" action="{{ url_for('shop_cancel_order', slug=biz.slug, order_id=o.id) }}" onsubmit="return confirm('Cancel Order #{{ o.id }}?');">
             <button type="submit" class="btn btn-danger btn-sm">Cancel Order</button>
           </form>
         </div>
@@ -153,6 +161,29 @@
     </section>
     {% endif %}
   </main>
+
+  <!-- Change Password Modal -->
+  <div id="pw-modal" style="display:none; position:fixed; inset:0; background:rgba(15,23,42,0.55); z-index:100; align-items:center; justify-content:center; padding:1rem;" onclick="if(event.target===this) this.style.display='none'">
+    <div class="card" style="max-width:380px; width:100%; padding:1.5rem;">
+      <h3 style="margin:0 0 0.35rem;">Change Your Password</h3>
+      <p style="margin:0 0 1rem; font-size:0.85rem; color:var(--muted);">Keep your ordering account private by setting your own password.</p>
+      <form method="post" action="{{ url_for('shop_change_password', slug=biz.slug) }}" style="display:flex; flex-direction:column; gap:0.8rem;">
+        <label class="field">Current Password
+          <input type="password" name="current_password" required autocomplete="current-password">
+        </label>
+        <label class="field">New Password (min 6 chars)
+          <input type="password" name="new_password" required minlength="6" autocomplete="new-password">
+        </label>
+        <label class="field">Confirm New Password
+          <input type="password" name="confirm_password" required minlength="6" autocomplete="new-password">
+        </label>
+        <div style="display:flex; gap:0.5rem; justify-content:flex-end; margin-top:0.25rem;">
+          <button type="button" class="btn btn-secondary btn-sm" onclick="document.getElementById('pw-modal').style.display='none'">Cancel</button>
+          <button type="submit" class="btn btn-primary btn-sm">Update Password</button>
+        </div>
+      </form>
+    </div>
+  </div>
 
   <script>
     const LAST_ORDER = {{ last_order_json | safe }};

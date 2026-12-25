@@ -226,6 +226,8 @@ def init_db():
             id {pk},
             business_id INTEGER NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
             name TEXT NOT NULL,
+            username TEXT DEFAULT '',
+            password_hash TEXT DEFAULT '',
             phone TEXT DEFAULT '',
             token TEXT UNIQUE NOT NULL,
             notes TEXT DEFAULT '',
@@ -286,6 +288,15 @@ def init_db():
                 con.execute("ALTER TABLE orders ADD COLUMN carried_forward INTEGER DEFAULT 0")
             if "delivered_at" not in o_cols:
                 con.execute("ALTER TABLE orders ADD COLUMN delivered_at TEXT DEFAULT ''")
+
+            c_cols = {r["name"] for r in con.execute("PRAGMA table_info(clients)").fetchall()}
+            if "username" not in c_cols:
+                con.execute("ALTER TABLE clients ADD COLUMN username TEXT DEFAULT ''")
+            if "password_hash" not in c_cols:
+                con.execute("ALTER TABLE clients ADD COLUMN password_hash TEXT DEFAULT ''")
+        else:
+            con.execute("ALTER TABLE clients ADD COLUMN IF NOT EXISTS username TEXT DEFAULT ''")
+            con.execute("ALTER TABLE clients ADD COLUMN IF NOT EXISTS password_hash TEXT DEFAULT ''")
 
         con.execute("UPDATE orders SET status = 'Delivered' WHERE status = 'Dispatched'")
 
@@ -366,3 +377,8 @@ def seed_sunetra_exim(con):
 
 def generate_client_token() -> str:
     return secrets.token_urlsafe(8)
+
+
+def generate_temp_password() -> str:
+    alphabet = "abcdefghjkmnpqrstuvwxyz23456789"
+    return "".join(secrets.choice(alphabet) for _ in range(8))
