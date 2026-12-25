@@ -166,6 +166,8 @@ def _get_pg_pool():
             conninfo=_database_url(),
             min_size=1,
             max_size=10,
+            max_idle=120,
+            check=ConnectionPool.check_connection,
             open=True,
         )
     return _pg_pool
@@ -204,9 +206,14 @@ def slugify(text: str) -> str:
 
 def get_db():
     if is_postgres():
-        pool = _get_pg_pool()
-        conn = pool.getconn()
-        return PgConnectionWrapper(conn, pool=pool)
+        try:
+            pool = _get_pg_pool()
+            conn = pool.getconn(timeout=15)
+            return PgConnectionWrapper(conn, pool=pool)
+        except Exception:
+            import psycopg
+
+            return PgConnectionWrapper(psycopg.connect(_database_url()))
     os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
     con = sqlite3.connect(DB_PATH)
     con.row_factory = sqlite3.Row
@@ -290,6 +297,9 @@ def init_db():
             review_note TEXT DEFAULT ''
         )
         """,
+    ]
+
+    index_stmts = [
         "CREATE INDEX IF NOT EXISTS idx_products_biz ON products(business_id)",
         "CREATE INDEX IF NOT EXISTS idx_clients_biz ON clients(business_id)",
         "CREATE INDEX IF NOT EXISTS idx_clients_biz_user ON clients(business_id, username)",
@@ -325,8 +335,16 @@ def init_db():
             if "password_hash" not in c_cols:
                 con.execute("ALTER TABLE clients ADD COLUMN password_hash TEXT DEFAULT ''")
         else:
+            con.execute("ALTER TABLE products ADD COLUMN IF NOT EXISTS stock_qty DOUBLE PRECISION DEFAULT 50")
+            con.execute("ALTER TABLE products ADD COLUMN IF NOT EXISTS track_stock INTEGER DEFAULT 1")
+            con.execute("ALTER TABLE businesses ADD COLUMN IF NOT EXISTS order_cutoff_hour INTEGER DEFAULT 18")
+            con.execute("ALTER TABLE orders ADD COLUMN IF NOT EXISTS carried_forward INTEGER DEFAULT 0")
+            con.execute("ALTER TABLE orders ADD COLUMN IF NOT EXISTS delivered_at TEXT DEFAULT ''")
             con.execute("ALTER TABLE clients ADD COLUMN IF NOT EXISTS username TEXT DEFAULT ''")
             con.execute("ALTER TABLE clients ADD COLUMN IF NOT EXISTS password_hash TEXT DEFAULT ''")
+
+        for idx_sql in index_stmts:
+            con.execute(idx_sql)
 
         con.execute("UPDATE orders SET status = 'Delivered' WHERE status = 'Dispatched'")
 
