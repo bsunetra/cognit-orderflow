@@ -166,8 +166,8 @@ def _get_pg_pool():
             conninfo=_database_url(),
             min_size=1,
             max_size=10,
-            max_idle=120,
-            check=ConnectionPool.check_connection,
+            max_idle=60,
+            max_lifetime=300,
             open=True,
         )
     return _pg_pool
@@ -208,7 +208,12 @@ def get_db():
     if is_postgres():
         try:
             pool = _get_pg_pool()
-            conn = pool.getconn(timeout=15)
+            conn = pool.getconn(timeout=10)
+            if conn.closed:
+                pool.putconn(conn)
+                import psycopg
+
+                return PgConnectionWrapper(psycopg.connect(_database_url()))
             return PgConnectionWrapper(conn, pool=pool)
         except Exception:
             import psycopg

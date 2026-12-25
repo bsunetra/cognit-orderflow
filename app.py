@@ -3,6 +3,7 @@ import functools
 import io
 import json
 import os
+import time
 import urllib.parse
 from datetime import date, timedelta
 import segno
@@ -48,6 +49,17 @@ app.permanent_session_lifetime = timedelta(days=30)
 
 init_db()
 
+# Lightweight 60-second in-memory cache for business profiles (avoids 1 extra DB round-trip on every click)
+_BIZ_CACHE: dict[int, tuple[float, dict]] = {}
+_BIZ_CACHE_TTL = 60.0
+
+
+def _invalidate_biz_cache(biz_id: int | None = None):
+    if biz_id is None:
+        _BIZ_CACHE.clear()
+    else:
+        _BIZ_CACHE.pop(biz_id, None)
+
 
 @app.before_request
 def load_logged_in_business():
@@ -56,9 +68,18 @@ def load_logged_in_business():
     biz_id = session.get("business_id")
     g.business = None
     if biz_id:
+        cached = _BIZ_CACHE.get(biz_id)
+        now_t = time.monotonic()
+        if cached and (now_t - cached[0]) < _BIZ_CACHE_TTL:
+            g.business = cached[1]
+            return
         con = get_db()
-        g.business = con.execute("SELECT * FROM businesses WHERE id = ?", (biz_id,)).fetchone()
+        row = con.execute("SELECT * FROM businesses WHERE id = ?", (biz_id,)).fetchone()
         con.close()
+        if row:
+            biz_dict = dict(row)
+            _BIZ_CACHE[biz_id] = (now_t, biz_dict)
+            g.business = biz_dict
 
 
 @app.context_processor
@@ -215,19 +236,21 @@ def _fetch_filtered_orders(
 
 
 def _stock_summary(con, biz_id: int) -> dict:
-    """Compute total available stock and stock gone out today (overall & per product)."""
+    """Compute total available stock and stock gone out today in just 2 fast SQL queries."""
     today = today_iso()
     today_dmy = format_date_dmy(today)
 
-    total_available = con.execute(
-        "SELECT COALESCE(SUM(stock_qty), 0) FROM products WHERE business_id = ? AND active = 1 AND track_stock = 1",
+    agg = con.execute(
+        """
+        SELECT
+            COALESCE(SUM(CASE WHEN active = 1 AND track_stock = 1 THEN stock_qty ELSE 0 END), 0) AS total_available,
+            COALESCE(SUM(CASE WHEN active = 1 AND track_stock = 1 AND stock_qty <= 5 THEN 1 ELSE 0 END), 0) AS low_stock_count,
+            COALESCE(SUM(CASE WHEN active = 1 THEN 1 ELSE 0 END), 0) AS active_products
+        FROM products
+        WHERE business_id = ?
+        """,
         (biz_id,),
-    ).fetchone()[0]
-
-    low_stock_count = con.execute(
-        "SELECT COUNT(*) FROM products WHERE business_id = ? AND active = 1 AND track_stock = 1 AND stock_qty <= 5",
-        (biz_id,),
-    ).fetchone()[0]
+    ).fetchone()
 
     rows_out = con.execute(
         """
@@ -254,11 +277,12 @@ def _stock_summary(con, biz_id: int) -> dict:
             out_by_product[r["product_id"]] = out_by_product.get(r["product_id"], 0.0) + q
 
     return {
-        "total_available": total_available,
+        "total_available": float(agg["total_available"] or 0),
+        "low_stock_count": int(agg["low_stock_count"] or 0),
+        "active_products": int(agg["active_products"] or 0),
         "out_today_total": out_today_total,
         "delivered_today": delivered_today,
         "pending_today": max(0.0, out_today_total - delivered_today),
-        "low_stock_count": low_stock_count,
         "out_by_product": out_by_product,
     }
 
@@ -271,16 +295,31 @@ def dashboard():
     date_to = request.args.get("to", "")
     status = request.args.get("status", "All")
     client_id = request.args.get("client", "")
+    is_filtered = bool(date_from or date_to or (status and status != "All") or client_id)
 
     con = get_db()
     orders = _fetch_filtered_orders(con, biz_id, date_from, date_to, status, client_id)
-    active_deliveries = _fetch_filtered_orders(con, biz_id, "", "", "All", "", active_only=True)
+    if is_filtered:
+        active_deliveries = _fetch_filtered_orders(con, biz_id, "", "", "All", "", active_only=True)
+    else:
+        active_deliveries = [o for o in orders if o["status"] in ("Pending", "Confirmed")]
+
     clients = con.execute(
         "SELECT id, name FROM clients WHERE business_id = ? ORDER BY name", (biz_id,)
     ).fetchall()
+    stock_sum = _stock_summary(con, biz_id)
 
     today = today_iso()
     today_dt = now_ist().date()
+    if is_filtered:
+        orders_today = con.execute(
+            "SELECT COUNT(*) FROM orders WHERE business_id = ? AND order_date = ? AND status != 'Cancelled'",
+            (biz_id, today),
+        ).fetchone()[0]
+    else:
+        orders_today = sum(1 for o in orders if o["order_date"] == today and o["status"] != "Cancelled")
+    con.close()
+
     for ao in active_deliveries:
         try:
             odt = date.fromisoformat(ao["order_date"])
@@ -288,25 +327,17 @@ def dashboard():
         except ValueError:
             ao["days_open"] = 0
 
-    stock_sum = _stock_summary(con, biz_id)
     stats = {
-        "orders_today": con.execute(
-            "SELECT COUNT(*) FROM orders WHERE business_id = ? AND order_date = ? AND status != 'Cancelled'",
-            (biz_id, today),
-        ).fetchone()[0],
+        "orders_today": orders_today,
         "active_undelivered": len(active_deliveries),
         "total_clients": len(clients),
-        "active_products": con.execute(
-            "SELECT COUNT(*) FROM products WHERE business_id = ? AND active = 1",
-            (biz_id,),
-        ).fetchone()[0],
+        "active_products": stock_sum["active_products"],
         "total_available_stock": stock_sum["total_available"],
         "stock_out_today": stock_sum["out_today_total"],
         "delivered_today": stock_sum["delivered_today"],
         "low_stock": stock_sum["low_stock_count"],
         "packs_today": stock_sum["out_today_total"],
     }
-    con.close()
 
     yesterday_iso = (today_dt - timedelta(days=1)).isoformat()
     week_ago_iso = (today_dt - timedelta(days=6)).isoformat()
@@ -686,23 +717,31 @@ def products():
                     added += cur.rowcount
             flash(f"Imported {added} new products.", "success")
         elif action == "save_stock":
-            updated = 0
-            with con:
-                for key, val in request.form.items():
-                    if key.startswith("stock_"):
-                        pid_str = key[6:]
-                        if not pid_str.isdigit():
-                            continue
-                        try:
-                            new_qty = max(0.0, float(val.strip() or 0))
-                        except ValueError:
-                            continue
-                        con.execute(
-                            "UPDATE products SET stock_qty = ? WHERE id = ? AND business_id = ?",
-                            (new_qty, int(pid_str), biz_id),
-                        )
-                        updated += 1
-            flash(f"Updated stock levels for {updated} product(s).", "success")
+            updates = []
+            for key, val in request.form.items():
+                if key.startswith("stock_"):
+                    pid_str = key[6:]
+                    if not pid_str.isdigit():
+                        continue
+                    try:
+                        new_qty = max(0.0, float(val.strip() or 0))
+                    except ValueError:
+                        continue
+                    updates.append((int(pid_str), new_qty))
+            if updates:
+                case_clauses = " ".join("WHEN ? THEN ?" for _ in updates)
+                in_placeholders = ",".join("?" for _ in updates)
+                params = []
+                for pid, qty in updates:
+                    params.extend([pid, qty])
+                params.append(biz_id)
+                params.extend(pid for pid, _ in updates)
+                with con:
+                    con.execute(
+                        f"UPDATE products SET stock_qty = CASE id {case_clauses} END WHERE business_id = ? AND id IN ({in_placeholders})",
+                        params,
+                    )
+            flash(f"Updated stock levels for {len(updates)} product(s).", "success")
         elif action == "parse_stock_file":
             uploaded = request.files.get("stock_file")
             if not uploaded or not uploaded.filename:
@@ -1123,6 +1162,7 @@ def settings():
                 (name, whatsapp, default_unit, accent, cutoff, g.business["id"]),
             )
         con.close()
+        _invalidate_biz_cache(g.business["id"])
         flash("Workspace settings updated.", "success")
         return redirect(url_for("settings"))
     return render_template("settings.html", active_tab="settings")
