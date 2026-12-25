@@ -202,7 +202,17 @@
           <option value="out">Out of Stock (0)</option>
         </select>
       </div>
-      <button type="submit" class="btn btn-primary btn-sm">💾 Save All Stock Updates</button>
+      <div style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap;">
+        <div style="display:flex; gap:0.3rem; align-items:center;">
+          <select id="bulk-unit-picker" style="width:auto; padding:0.35rem 0.5rem; font-size:0.82rem; background:#fff;">
+            {% for u in ['box', 'kg', 'packs', 'carton', 'pcs'] %}
+              <option value="{{ u }}" {{ 'selected' if u == 'box' }}>{{ u }}</option>
+            {% endfor %}
+          </select>
+          <button type="button" class="btn btn-secondary btn-sm" onclick="applyUnitToAll()">Set All Units</button>
+        </div>
+        <button type="submit" class="btn btn-primary btn-sm">💾 Save All Stock Updates</button>
+      </div>
     </div>
     <div class="table-wrap">
       <table id="inventory-table">
@@ -239,7 +249,15 @@
                 <button type="button" class="step-btn" style="width:30px; height:30px; font-size:0.95rem;" onclick="adjustAdminStock({{ p.id }}, -5)" title="Remove 5">−5</button>
                 <input type="number" id="stock_{{ p.id }}" name="stock_{{ p.id }}" value="{{ sq_disp }}" min="0" step="any" style="width:84px; padding:0.35rem 0.45rem; font-weight:700; text-align:center;">
                 <button type="button" class="step-btn" style="width:30px; height:30px; font-size:0.95rem;" onclick="adjustAdminStock({{ p.id }}, 5)" title="Add 5">+5</button>
-                <span style="font-size:0.84rem; color:var(--muted); margin-left:0.2rem;">{{ p.unit }}</span>
+                <select name="unit_{{ p.id }}" style="width:auto; min-width:74px; padding:0.32rem 0.4rem; font-size:0.82rem;">
+                  {% set u_opts = ['box', 'kg', 'packs', 'carton', 'pcs'] %}
+                  {% if p.unit and p.unit not in u_opts %}
+                    <option value="{{ p.unit }}" selected>{{ p.unit }}</option>
+                  {% endif %}
+                  {% for u in u_opts %}
+                    <option value="{{ u }}" {{ 'selected' if p.unit == u }}>{{ u }}</option>
+                  {% endfor %}
+                </select>
               </div>
             </td>
             <td style="white-space:nowrap;">
@@ -273,13 +291,24 @@
       </table>
     </div>
     <div style="padding:0.9rem 1.25rem; border-top:1px solid var(--border); display:flex; justify-content:flex-end; background:var(--surface-alt);">
-      <button type="submit" class="btn btn-primary btn-sm">💾 Save All Stock Updates</button>
+      <div style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap;">
+        <div style="display:flex; gap:0.3rem; align-items:center;">
+          <select id="bulk-unit-picker" style="width:auto; padding:0.35rem 0.5rem; font-size:0.82rem; background:#fff;">
+            {% for u in ['box', 'kg', 'packs', 'carton', 'pcs'] %}
+              <option value="{{ u }}" {{ 'selected' if u == 'box' }}>{{ u }}</option>
+            {% endfor %}
+          </select>
+          <button type="button" class="btn btn-secondary btn-sm" onclick="applyUnitToAll()">Set All Units</button>
+        </div>
+        <button type="submit" class="btn btn-primary btn-sm">💾 Save All Stock Updates</button>
+      </div>
     </div>
   </form>
 
   <form id="row-action-form" method="post" style="display:none;">
     <input type="hidden" name="action" id="row-action-type">
     <input type="hidden" name="product_id" id="row-action-pid">
+    <input type="hidden" name="bulk_set_unit" id="row-action-unit">
   </form>
   {% else %}
     <div style="padding:2rem; text-align:center; color:var(--muted);">Your catalog is empty. Add products or import a PDF/Excel stock sheet above!</div>
@@ -292,6 +321,14 @@
 function submitRowAction(action, pid) {
   document.getElementById('row-action-type').value = action;
   document.getElementById('row-action-pid').value = pid;
+  document.getElementById('row-action-form').submit();
+}
+
+function applyUnitToAll() {
+  const u = document.getElementById('bulk-unit-picker').value;
+  if (!confirm(`Change unit of ALL products to "${u}"? Your stock numbers will stay unchanged.`)) return;
+  document.getElementById('row-action-type').value = 'set_all_units';
+  document.getElementById('row-action-unit').value = u;
   document.getElementById('row-action-form').submit();
 }
 

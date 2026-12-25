@@ -718,6 +718,7 @@ def products():
             flash(f"Imported {added} new products.", "success")
         elif action == "save_stock":
             updates = []
+            unit_updates = []
             for key, val in request.form.items():
                 if key.startswith("stock_"):
                     pid_str = key[6:]
@@ -728,20 +729,46 @@ def products():
                     except ValueError:
                         continue
                     updates.append((int(pid_str), new_qty))
-            if updates:
-                case_clauses = " ".join("WHEN ? THEN ?" for _ in updates)
-                in_placeholders = ",".join("?" for _ in updates)
-                params = []
-                for pid, qty in updates:
-                    params.extend([pid, qty])
-                params.append(biz_id)
-                params.extend(pid for pid, _ in updates)
-                with con:
+                elif key.startswith("unit_"):
+                    pid_str = key[5:]
+                    if not pid_str.isdigit():
+                        continue
+                    u_val = val.strip()
+                    if u_val:
+                        unit_updates.append((int(pid_str), u_val))
+            with con:
+                if updates:
+                    case_clauses = " ".join("WHEN ? THEN ?" for _ in updates)
+                    in_placeholders = ",".join("?" for _ in updates)
+                    params = []
+                    for pid, qty in updates:
+                        params.extend([pid, qty])
+                    params.append(biz_id)
+                    params.extend(pid for pid, _ in updates)
                     con.execute(
                         f"UPDATE products SET stock_qty = CASE id {case_clauses} END WHERE business_id = ? AND id IN ({in_placeholders})",
                         params,
                     )
+                if unit_updates:
+                    u_cases = " ".join("WHEN ? THEN ?" for _ in unit_updates)
+                    u_in = ",".join("?" for _ in unit_updates)
+                    u_params = []
+                    for pid, u_val in unit_updates:
+                        u_params.extend([pid, u_val])
+                    u_params.append(biz_id)
+                    u_params.extend(pid for pid, _ in unit_updates)
+                    con.execute(
+                        f"UPDATE products SET unit = CASE id {u_cases} END WHERE business_id = ? AND id IN ({u_in})",
+                        u_params,
+                    )
             flash(f"Updated stock levels for {len(updates)} product(s).", "success")
+        elif action == "set_all_units":
+            new_unit = request.form.get("bulk_set_unit", "box").strip() or "box"
+            with con:
+                con.execute("UPDATE products SET unit = ? WHERE business_id = ?", (new_unit, biz_id))
+                con.execute("UPDATE businesses SET default_unit = ? WHERE id = ?", (new_unit, biz_id))
+            _invalidate_biz_cache(biz_id)
+            flash(f"Updated all products and default unit to '{new_unit}'.", "success")
         elif action == "parse_stock_file":
             uploaded = request.files.get("stock_file")
             if not uploaded or not uploaded.filename:
