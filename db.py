@@ -103,20 +103,44 @@ class PgConnectionWrapper:
     def _translate(self, sql: str) -> str:
         return sql.replace("?", "%s")
 
+    def _reconnect(self):
+        import psycopg
+
+        try:
+            if self._pool is not None:
+                self._conn.close()
+                self._pool.putconn(self._conn)
+                self._conn = self._pool.getconn(timeout=10)
+            else:
+                self._conn.close()
+                self._conn = psycopg.connect(_database_url())
+        except Exception:
+            self._pool = None
+            self._conn = psycopg.connect(_database_url())
+
     def execute(self, sql: str, params=()):
+        import psycopg
+
         q = self._translate(sql).strip()
         want_id = (
             q.upper().startswith("INSERT INTO")
             and "RETURNING" not in q.upper()
             and "ON CONFLICT" not in q.upper()
         )
-        cur = self._conn.cursor()
-        if want_id:
-            cur.execute(q.rstrip(";") + " RETURNING id", params)
-            row = cur.fetchone()
-            return PgCursorWrapper(cur, lastrowid=row[0] if row else None)
-        cur.execute(q, params)
-        return PgCursorWrapper(cur)
+        for attempt in range(2):
+            try:
+                cur = self._conn.cursor()
+                if want_id:
+                    cur.execute(q.rstrip(";") + " RETURNING id", params)
+                    row = cur.fetchone()
+                    return PgCursorWrapper(cur, lastrowid=row[0] if row else None)
+                cur.execute(q, params)
+                return PgCursorWrapper(cur)
+            except (psycopg.OperationalError, psycopg.InterfaceError):
+                if attempt == 0:
+                    self._reconnect()
+                    continue
+                raise
 
     def executemany(self, sql: str, seq_of_params):
         q = self._translate(sql)
@@ -155,11 +179,13 @@ class PgConnectionWrapper:
 
 
 _pg_pool = None
+_pg_pool_pid = None
 
 
 def _get_pg_pool():
-    global _pg_pool
-    if _pg_pool is None:
+    global _pg_pool, _pg_pool_pid
+    pid = os.getpid()
+    if _pg_pool is None or _pg_pool_pid != pid:
         from psycopg_pool import ConnectionPool
 
         _pg_pool = ConnectionPool(
@@ -170,6 +196,7 @@ def _get_pg_pool():
             max_lifetime=300,
             open=True,
         )
+        _pg_pool_pid = pid
     return _pg_pool
 
 
