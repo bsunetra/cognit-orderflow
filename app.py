@@ -93,13 +93,15 @@ def product_image_url(product) -> str:
     cat = (product["category"] or "").lower()
     if cat == "veg" or any(k in name for k in ("veg", "potato", "corn", "paneer", "cheese corn")):
         fname = "veg.jpg"
+    elif "kiev" in name:
+        fname = "kievs.jpg"
     elif any(k in name for k in ("wing", "lollipop", "drummer", "drumstick")):
         fname = "wings.jpg"
     elif any(k in name for k in ("patty", "burger", "coin")):
         fname = "patty.jpg"
     elif any(k in name for k in ("sausage", "frank", "salami", "ham", "bacon", "smoked", "breast")):
         fname = "sausage.jpg"
-    elif any(k in name for k in ("kebab", "tikka", "meat ball", "meatball", "roll", "kiev")):
+    elif any(k in name for k in ("kebab", "tikka", "meat ball", "meatball", "roll")):
         fname = "kebab.jpg"
     else:
         fname = "nuggets.jpg"

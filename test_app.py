@@ -49,7 +49,7 @@ def run_tests():
 
     # 2. Client opens /shop/sunetra-exim directly (no login wall!) & can browse catalog immediately
     r = shop.get("/shop/sunetra-exim")
-    assert r.status_code == 200 and b"Review &amp; Place Order" in r.data and b"Available" in r.data
+    assert r.status_code == 200 and b"Review Order" in r.data and b"Available" in r.data
     r = shop.get("/o/sunetra-exim/anything")
     assert r.status_code == 302 and "/shop/sunetra-exim" in r.headers["Location"]
 
