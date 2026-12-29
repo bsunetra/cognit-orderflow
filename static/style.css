@@ -391,21 +391,36 @@ tr:last-child td { border-bottom: 0; }
 @media (max-width: 600px) {
   .portal-header { padding: 1rem 0.85rem 1.1rem; }
   .portal-header h1 { font-size: 1.25rem; }
-  .portal-inner { padding: 0 0.75rem; }
+  .portal-inner { padding: 0 0.75rem; max-width: 100%; overflow-x: hidden; }
   .product-row {
     flex-direction: column;
     align-items: stretch;
     gap: 0.65rem;
     padding: 0.75rem;
-  }
-  .product-thumb { width: 72px; height: 72px; }
-  .stepper {
     width: 100%;
+    max-width: 100%;
+    overflow: hidden;
+  }
+  .product-left { width: 100%; }
+  .product-thumb { width: 68px; height: 68px; }
+  .stepper {
+    display: flex;
+    width: 100%;
+    max-width: 100%;
     justify-content: flex-end;
     padding-top: 0.55rem;
     border-top: 1px dashed var(--border);
   }
-  .stepper .btn-primary { width: 100%; padding: 0.55rem 1rem; }
+  .stepper > .btn-primary {
+    width: 100%;
+    max-width: 100%;
+    padding: 0.55rem 1rem;
+  }
+  .stepper > div {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .qty-input { flex: 1; min-width: 48px; max-width: 90px; }
   .sticky-cart-inner { gap: 0.6rem; }
   .sticky-cart-inner .btn { padding: 0.68rem 1rem; font-size: 0.9rem; }
 }
