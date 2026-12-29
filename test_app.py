@@ -27,10 +27,18 @@ def _make_scanned_pdf() -> bytes:
 
 
 def run_tests():
+    # Ensure clean slate if a prior test run aborted
+    con = get_db()
+    with con:
+        con.execute("DELETE FROM clients WHERE name = ?", ("__TestClient__",))
+        con.execute("DELETE FROM orders WHERE client_name = ?", ("Guest Hotel Test",))
+    con.close()
+
     admin = app.test_client()
     shop = app.test_client()
 
-    # 1. Admin login as Sunetra Exim
+    # 1. Ping & Admin login as Sunetra Exim
+    assert admin.get("/ping").status_code == 200
     assert admin.get("/").status_code == 200
     r = admin.post(
         "/login",
@@ -39,11 +47,11 @@ def run_tests():
     )
     assert r.status_code == 200 and b"Sunetra Exim" in r.data
 
-    # 2. Unauthenticated client is redirected to /shop/sunetra-exim/login
+    # 2. Client opens /shop/sunetra-exim directly (no login wall!) & can browse catalog immediately
     r = shop.get("/shop/sunetra-exim")
-    assert r.status_code == 302 and "/shop/sunetra-exim/login" in r.headers["Location"]
+    assert r.status_code == 200 and b"Review &amp; Place Order" in r.data and b"Available" in r.data
     r = shop.get("/o/sunetra-exim/anything")
-    assert r.status_code == 302 and "/shop/sunetra-exim/login" in r.headers["Location"]
+    assert r.status_code == 302 and "/shop/sunetra-exim" in r.headers["Location"]
 
     # 3. Admin creates a client account with username & password
     r = admin.post(
@@ -74,6 +82,26 @@ def run_tests():
         follow_redirects=True,
     )
     assert r.status_code == 200 and b"Saved changes" in r.data
+
+    # 4b. Instant guest checkout (client enters Name & Phone at final step without logging in)
+    r = shop.post(
+        "/shop/sunetra-exim",
+        data={
+            "client_name": "Guest Hotel Test",
+            "client_phone": "919840999888",
+            f"qty_{prod_id}": "3",
+            f"unit_{prod_id}": "box",
+            "notes": "Guest delivery",
+        },
+        follow_redirects=True,
+    )
+    assert r.status_code == 200 and b"Order #" in r.data and b"Received!" in r.data
+    con = get_db()
+    assert con.execute("SELECT stock_qty FROM products WHERE id = ?", (prod_id,)).fetchone()["stock_qty"] == 17
+    with con:
+        con.execute("DELETE FROM orders WHERE client_name = 'Guest Hotel Test'")
+        con.execute("UPDATE products SET stock_qty = 20 WHERE id = ?", (prod_id,))
+    con.close()
 
     # 5. Client signs in with wrong password -> blocked; right password -> portal
     r = shop.post("/shop/sunetra-exim/login", data={"username": "testclient", "password": "wrong"}, follow_redirects=True)

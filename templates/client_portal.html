@@ -3,10 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{{ biz.name }} — Order Portal</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <title>{{ biz.name }} — Order Catalog</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
   {% if biz.accent_color %}
   <style>:root { --accent: {{ biz.accent_color }}; }</style>
@@ -16,20 +13,28 @@
   <header class="portal-header">
     <div class="portal-inner" style="display:flex; justify-content:space-between; align-items:flex-start; gap:0.75rem; flex-wrap:wrap;">
       <div>
-        <div style="font-size:0.72rem; text-transform:uppercase; letter-spacing:0.08em; color:#5eead4; font-weight:700;">Powered by Cognit OrderFlow</div>
+        <div style="font-size:0.72rem; text-transform:uppercase; letter-spacing:0.08em; color:#5eead4; font-weight:700;">Order Catalog · Cognit OrderFlow</div>
         <h1>{{ biz.name }}</h1>
-        <div class="client-tag">Signed in as <strong>{{ client.name }}</strong> ({{ client.username }})</div>
+        {% if client %}
+          <div class="client-tag">Signed in as <strong>{{ client.name }}</strong></div>
+        {% else %}
+          <div class="client-tag">Tap <strong>+ Add</strong> on items below, then enter your details to place your order.</div>
+        {% endif %}
         {% if biz.order_cutoff_hour is not none and biz.order_cutoff_hour < 24 %}
           {% set hr12 = (biz.order_cutoff_hour - 12) if biz.order_cutoff_hour > 12 else biz.order_cutoff_hour %}
           {% set ampm = 'PM' if biz.order_cutoff_hour >= 12 else 'AM' %}
-          <div style="font-size:0.78rem; color:#94a3b8; margin-top:0.35rem;">🌙 Orders placed after {{ hr12 }}:00 {{ ampm }} are automatically carried forward to next day's delivery.</div>
+          <div style="font-size:0.78rem; color:#94a3b8; margin-top:0.35rem;">🌙 Orders placed after {{ hr12 }}:00 {{ ampm }} are scheduled for next day's delivery.</div>
         {% endif %}
       </div>
       <div style="display:flex; gap:0.4rem; flex-wrap:wrap;">
-        <button type="button" class="btn btn-secondary btn-sm" style="background:rgba(255,255,255,0.12); color:#fff; border-color:rgba(255,255,255,0.2);" onclick="document.getElementById('pw-modal').style.display='flex'">🔑 Change Password</button>
-        <form method="post" action="{{ url_for('shop_logout', slug=biz.slug) }}">
-          <button type="submit" class="btn btn-secondary btn-sm" style="background:rgba(255,255,255,0.08); color:#cbd5e1; border-color:rgba(255,255,255,0.16);">Sign Out</button>
-        </form>
+        {% if client %}
+          <button type="button" class="btn btn-secondary btn-sm" style="background:rgba(255,255,255,0.12); color:#fff; border-color:rgba(255,255,255,0.2);" onclick="document.getElementById('pw-modal').style.display='flex'">🔑 Password</button>
+          <form method="post" action="{{ url_for('shop_logout', slug=biz.slug) }}">
+            <button type="submit" class="btn btn-secondary btn-sm" style="background:rgba(255,255,255,0.08); color:#cbd5e1; border-color:rgba(255,255,255,0.16);">Sign Out</button>
+          </form>
+        {% else %}
+          <a class="btn btn-secondary btn-sm" style="background:rgba(255,255,255,0.12); color:#fff; border-color:rgba(255,255,255,0.2);" href="{{ url_for('shop_login', slug=biz.slug) }}">👤 My Orders / Sign In</a>
+        {% endif %}
       </div>
     </div>
   </header>
@@ -45,14 +50,26 @@
       {% endif %}
     {% endwith %}
 
+    {% if last_placed %}
+    <div class="card" style="border:2px solid var(--success); background:#f0fdf4; margin-bottom:1rem; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.75rem;">
+      <div>
+        <strong style="color:var(--success);">✓ Order #{{ last_placed.order_id }} Received!</strong>
+        <div style="font-size:0.84rem; color:var(--muted);">Your order has been sent to {{ biz.name }}.</div>
+      </div>
+      {% if last_placed.wa_url %}
+        <a class="btn btn-whatsapp btn-sm" href="{{ last_placed.wa_url }}" target="_blank" rel="noopener">💬 Send Copy on WhatsApp</a>
+      {% endif %}
+    </div>
+    {% endif %}
+
     <div id="edit-banner" class="flash flash-info" style="display:none; justify-content:space-between; align-items:center;">
       <span id="edit-banner-text">Editing Pending Order</span>
       <button type="button" class="btn btn-secondary btn-sm" onclick="cancelEditMode()">Cancel Edit</button>
     </div>
 
     <div class="portal-controls">
-      <input type="search" id="search-box" placeholder="Search products..." oninput="filterProducts()">
-      <button type="button" id="repeat-btn" class="btn btn-secondary btn-sm" onclick="repeatLastOrder()" style="display:none;">↻ Repeat Last Order</button>
+      <input type="search" id="search-box" placeholder="🔍 Search products..." oninput="filterProducts()">
+      <button type="button" id="repeat-btn" class="btn btn-secondary btn-sm" onclick="repeatLastOrder()" style="display:none;">↻ Repeat Last</button>
       <button type="button" class="btn btn-secondary btn-sm" onclick="clearCart()">Clear</button>
     </div>
 
@@ -71,9 +88,9 @@
       <div id="product-list">
         {% for p in products %}
         {% set sq = p.stock_qty or 0 %}
-        {% set sq_disp = sq|int if sq == sq|int else sq %}
         {% set out_of_stock = (p.track_stock and sq <= 0) %}
-        <div class="product-row" data-name="{{ p.name|lower }}" data-cat="{{ p.category }}" data-pid="{{ p.id }}" style="{{ 'opacity:0.6;' if out_of_stock }}">
+        {% set default_u = p.unit or biz.default_unit or 'box' %}
+        <div class="product-row" data-name="{{ p.name|lower }}" data-title="{{ p.name }}" data-cat="{{ p.category }}" data-pid="{{ p.id }}" style="{{ 'opacity:0.55;' if out_of_stock }}">
           <div class="product-info">
             <div class="product-title">{{ p.name }}</div>
             <div class="product-meta">
@@ -92,38 +109,77 @@
               {% endif %}
             </div>
           </div>
-          <div class="stepper">
-            <button type="button" class="step-btn" onclick="stepQty({{ p.id }}, -1)" aria-label="Decrease" {{ 'disabled' if out_of_stock }}>−</button>
-            <input type="number" class="qty-input" id="qty_{{ p.id }}" name="qty_{{ p.id }}" min="0" max="9999" step="any" inputmode="decimal" placeholder="0" oninput="updateSummary()" {{ 'disabled' if out_of_stock }}>
-            <button type="button" class="step-btn" onclick="stepQty({{ p.id }}, 1)" aria-label="Increase" {{ 'disabled' if out_of_stock }}>+</button>
-            <select class="unit-select" id="unit_{{ p.id }}" name="unit_{{ p.id }}" aria-label="Unit" {{ 'disabled' if out_of_stock }}>
-              {% set default_u = p.unit or biz.default_unit or 'kg' %}
-              {% set unit_opts = ['kg', 'packs', 'box', 'carton', 'pcs'] %}
-              {% if default_u not in unit_opts %}
-                <option value="{{ default_u }}" selected>{{ default_u }}</option>
-              {% endif %}
-              {% for u in unit_opts %}
-                <option value="{{ u }}" {{ 'selected' if default_u == u }}>{{ u }}</option>
-              {% endfor %}
-            </select>
-          </div>
+
+          {% if out_of_stock %}
+            <span style="font-size:0.8rem; color:var(--muted); font-weight:600;">Unavailable</span>
+          {% else %}
+            <div class="stepper">
+              <button type="button" id="add_btn_{{ p.id }}" class="btn btn-primary btn-sm" onclick="quickAdd({{ p.id }})" style="min-width:76px;">+ Add</button>
+              <div id="ctrl_{{ p.id }}" style="display:none; align-items:center; gap:0.25rem;">
+                <button type="button" class="step-btn" onclick="stepQty({{ p.id }}, -1)" aria-label="Decrease">−</button>
+                <input type="number" class="qty-input" id="qty_{{ p.id }}" name="qty_{{ p.id }}" min="0" max="9999" step="any" inputmode="decimal" placeholder="0" oninput="updateSummary()">
+                <button type="button" class="step-btn" onclick="stepQty({{ p.id }}, 1)" aria-label="Increase">+</button>
+                <select class="unit-select" id="unit_{{ p.id }}" name="unit_{{ p.id }}" aria-label="Unit" onchange="updateSummary()">
+                  {% set unit_opts = ['box', 'kg', 'packs', 'carton', 'pcs'] %}
+                  {% if default_u not in unit_opts %}
+                    <option value="{{ default_u }}" selected>{{ default_u }}</option>
+                  {% endif %}
+                  {% for u in unit_opts %}
+                    <option value="{{ u }}" {{ 'selected' if default_u == u }}>{{ u }}</option>
+                  {% endfor %}
+                </select>
+              </div>
+            </div>
+          {% endif %}
         </div>
         {% endfor %}
       </div>
 
-      <div class="card" style="margin-top:1rem;">
-        <label class="field">Delivery Note (optional)
-          <input name="notes" id="order-notes" placeholder="e.g., Deliver before 9 AM, call on arrival">
-        </label>
-      </div>
-
+      <!-- Sticky Bottom Cart Bar (WhatsApp Catalog Style) -->
       <div class="sticky-cart">
         <div class="sticky-cart-inner">
           <div>
-            <div id="cart-summary" style="font-weight:700; font-size:0.95rem;">0 items selected</div>
-            <div style="font-size:0.78rem; color:var(--muted);">Enter quantities above to place order</div>
+            <div id="cart-summary" style="font-weight:700; font-size:0.95rem;">Cart is empty</div>
+            <div style="font-size:0.78rem; color:var(--muted);">Tap + Add on products above</div>
           </div>
-          <button type="submit" id="submit-order-btn" class="btn btn-primary" disabled>Place Order</button>
+          <button type="button" id="review-order-btn" class="btn btn-primary" disabled onclick="openCheckoutModal()">
+            Review &amp; Place Order →
+          </button>
+        </div>
+      </div>
+
+      <!-- Final Checkout Modal (Client enters details right before placing order) -->
+      <div id="checkout-modal" style="display:none; position:fixed; inset:0; background:rgba(15,23,42,0.6); z-index:100; align-items:flex-end; justify-content:center; padding:0.75rem;" onclick="if(event.target===this) closeCheckoutModal()">
+        <div class="card" style="max-width:520px; width:100%; max-height:90vh; overflow-y:auto; padding:1.35rem; border-radius:16px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.85rem;">
+            <h3 style="margin:0; font-size:1.15rem;">Confirm Your Order</h3>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="closeCheckoutModal()">✕</button>
+          </div>
+
+          <div id="checkout-items-list" style="background:var(--surface-alt); border-radius:10px; padding:0.75rem 0.9rem; margin-bottom:1rem; font-size:0.88rem;"></div>
+
+          <div style="display:flex; flex-direction:column; gap:0.8rem;">
+            {% if client %}
+              <div style="padding:0.65rem 0.85rem; background:#f0fdf4; border:1px solid #bbf7d0; border-radius:8px; font-size:0.86rem;">
+                Ordering as <strong>{{ client.name }}</strong>
+              </div>
+            {% else %}
+              <label class="field">Your Name / Shop Name *
+                <input name="client_name" id="guest-name" required placeholder="e.g., Hotel Saravana Grand">
+              </label>
+              <label class="field">Your WhatsApp / Phone Number *
+                <input name="client_phone" id="guest-phone" type="tel" required placeholder="e.g., 9840123456">
+              </label>
+            {% endif %}
+
+            <label class="field">Delivery Note (optional)
+              <input name="notes" id="order-notes" placeholder="e.g., Deliver before 9 AM, call on arrival">
+            </label>
+
+            <button type="submit" id="submit-order-btn" class="btn btn-whatsapp" style="width:100%; padding:0.85rem; font-size:1rem;" onclick="saveGuestDetails()">
+              ✓ Place Order Now
+            </button>
+          </div>
         </div>
       </div>
     </form>
@@ -162,6 +218,7 @@
     {% endif %}
   </main>
 
+  {% if client %}
   <!-- Change Password Modal -->
   <div id="pw-modal" style="display:none; position:fixed; inset:0; background:rgba(15,23,42,0.55); z-index:100; align-items:center; justify-content:center; padding:1rem;" onclick="if(event.target===this) this.style.display='none'">
     <div class="card" style="max-width:380px; width:100%; padding:1.5rem;">
@@ -184,6 +241,7 @@
       </form>
     </div>
   </div>
+  {% endif %}
 
   <script>
     const LAST_ORDER = {{ last_order_json | safe }};
@@ -193,9 +251,44 @@
       document.getElementById('repeat-btn').style.display = 'inline-flex';
     }
 
+    // Auto-fill guest name & phone remembered on this phone
+    (function loadGuestDetails() {
+      const gn = document.getElementById('guest-name');
+      const gp = document.getElementById('guest-phone');
+      if (gn && localStorage.getItem('of_client_name')) gn.value = localStorage.getItem('of_client_name');
+      if (gp && localStorage.getItem('of_client_phone')) gp.value = localStorage.getItem('of_client_phone');
+    })();
+
+    function saveGuestDetails() {
+      const gn = document.getElementById('guest-name');
+      const gp = document.getElementById('guest-phone');
+      if (gn && gn.value.trim()) localStorage.setItem('of_client_name', gn.value.trim());
+      if (gp && gp.value.trim()) localStorage.setItem('of_client_phone', gp.value.trim());
+    }
+
+    function syncRowControls(pid, val) {
+      const addBtn = document.getElementById('add_btn_' + pid);
+      const ctrl = document.getElementById('ctrl_' + pid);
+      if (!addBtn || !ctrl) return;
+      if (val > 0) {
+        addBtn.style.display = 'none';
+        ctrl.style.display = 'inline-flex';
+      } else {
+        addBtn.style.display = 'inline-flex';
+        ctrl.style.display = 'none';
+      }
+    }
+
+    function quickAdd(pid) {
+      const el = document.getElementById('qty_' + pid);
+      if (!el) return;
+      el.value = '1';
+      updateSummary();
+    }
+
     function stepQty(pid, delta) {
       const el = document.getElementById('qty_' + pid);
-      if (el.disabled) return;
+      if (!el || el.disabled) return;
       const cur = parseFloat(el.value || '0') || 0;
       const next = Math.max(0, Math.min(9999, cur + delta));
       el.value = next > 0 ? (Number.isInteger(next) ? next : next.toFixed(1)) : '';
@@ -206,8 +299,11 @@
       let itemCount = 0;
       let totalQty = 0;
       document.querySelectorAll('.product-row').forEach(row => {
+        const pid = row.dataset.pid;
         const inp = row.querySelector('.qty-input');
+        if (!inp) return;
         const val = parseFloat(inp.value || '0') || 0;
+        syncRowControls(pid, val);
         row.classList.toggle('has-qty', val > 0);
         if (val > 0) {
           itemCount++;
@@ -215,15 +311,36 @@
         }
       });
       const summary = document.getElementById('cart-summary');
-      const btn = document.getElementById('submit-order-btn');
+      const btn = document.getElementById('review-order-btn');
       if (itemCount === 0) {
-        summary.textContent = '0 items selected';
+        summary.textContent = 'Cart is empty';
         btn.disabled = true;
       } else {
         const totalDisp = Number.isInteger(totalQty) ? totalQty : totalQty.toFixed(1);
-        summary.textContent = `${itemCount} product${itemCount > 1 ? 's' : ''} · ${totalDisp} total units`;
+        summary.textContent = `${itemCount} item${itemCount > 1 ? 's' : ''} · ${totalDisp} total`;
         btn.disabled = false;
       }
+    }
+
+    function openCheckoutModal() {
+      const list = document.getElementById('checkout-items-list');
+      const items = [];
+      document.querySelectorAll('.product-row').forEach(row => {
+        const inp = row.querySelector('.qty-input');
+        if (!inp) return;
+        const val = parseFloat(inp.value || '0') || 0;
+        if (val > 0) {
+          const unit = row.querySelector('.unit-select')?.value || '';
+          items.push(`<div style="display:flex; justify-content:space-between; padding:0.25rem 0; border-bottom:1px solid var(--border);"><span>${row.dataset.title}</span><strong>${val} ${unit}</strong></div>`);
+        }
+      });
+      if (!items.length) return;
+      list.innerHTML = items.join('');
+      document.getElementById('checkout-modal').style.display = 'flex';
+    }
+
+    function closeCheckoutModal() {
+      document.getElementById('checkout-modal').style.display = 'none';
     }
 
     function setCategory(cat, btn) {
@@ -283,7 +400,7 @@
       document.getElementById('order-notes').value = notes || '';
       document.getElementById('edit-banner-text').textContent = `Editing Pending Order #${orderId}`;
       document.getElementById('edit-banner').style.display = 'flex';
-      document.getElementById('submit-order-btn').textContent = `Update Order #${orderId}`;
+      document.getElementById('submit-order-btn').textContent = `✓ Update Order #${orderId}`;
       updateSummary();
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
@@ -291,7 +408,7 @@
     function cancelEditMode() {
       document.getElementById('edit-order-id').value = '';
       document.getElementById('edit-banner').style.display = 'none';
-      document.getElementById('submit-order-btn').textContent = 'Place Order';
+      document.getElementById('submit-order-btn').textContent = '✓ Place Order Now';
       clearCart();
     }
   </script>

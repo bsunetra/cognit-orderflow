@@ -106,6 +106,12 @@ def login_required(view):
 # Public / Auth Routes
 # ---------------------------------------------------------------------------
 
+@app.route("/ping")
+def ping():
+    """Lightweight keep-alive endpoint for UptimeRobot / cron-job.org (prevents Render free-tier sleep)."""
+    return "ok", 200
+
+
 @app.route("/")
 def index():
     if g.business:
@@ -1238,8 +1244,8 @@ def _get_logged_in_client(con, biz_id: int):
 
 @app.route("/o/<slug>/<token>", methods=["GET", "POST"])
 def legacy_client_link(slug, token):
-    """Redirect legacy direct token links to the password-protected shop login."""
-    return redirect(url_for("shop_login", slug=slug))
+    """Redirect legacy direct token links to the shared shop catalog."""
+    return redirect(url_for("shop_portal", slug=slug))
 
 
 @app.route("/shop/<slug>/login", methods=["GET", "POST"])
@@ -1322,10 +1328,9 @@ def shop_portal(slug):
     if not biz:
         con.close()
         abort(404)
+    # Optional login: clients can browse & place orders immediately without logging in,
+    # or sign in to view their private order history & Repeat Last Order.
     client = _get_logged_in_client(con, biz["id"])
-    if not client:
-        con.close()
-        return redirect(url_for("shop_login", slug=slug))
 
     products_rows = con.execute(
         "SELECT * FROM products WHERE business_id = ? AND active = 1 ORDER BY sort_order, name",
@@ -1334,7 +1339,36 @@ def shop_portal(slug):
 
     if request.method == "POST":
         notes = request.form.get("notes", "").strip()
-        edit_order_id = request.form.get("edit_order_id", type=int)
+        edit_order_id = request.form.get("edit_order_id", type=int) if client else None
+        if client:
+            client_id = client["id"]
+            client_name = client["name"]
+            client_phone = client["phone"] or ""
+        else:
+            client_name = request.form.get("client_name", "").strip()
+            client_phone = "".join(ch for ch in request.form.get("client_phone", "") if ch.isdigit())
+            if not client_name:
+                flash("Please enter your Name or Shop Name to place the order.", "error")
+                con.close()
+                return redirect(url_for("shop_portal", slug=slug))
+            # Link to existing client if name or phone matches, otherwise keep client_id None (guest order)
+            matched_client = None
+            if client_phone:
+                matched_client = con.execute(
+                    "SELECT id, name FROM clients WHERE business_id = ? AND phone = ?",
+                    (biz["id"], client_phone),
+                ).fetchone()
+            if not matched_client:
+                matched_client = con.execute(
+                    "SELECT id, name FROM clients WHERE business_id = ? AND LOWER(name) = LOWER(?)",
+                    (biz["id"], client_name),
+                ).fetchone()
+            client_id = matched_client["id"] if matched_client else None
+            if client_phone and not notes:
+                notes = f"Phone: {client_phone}"
+            elif client_phone and client_phone not in notes:
+                notes = f"Phone: {client_phone} | {notes}"
+
         lines = []
         for p in products_rows:
             raw_qty = request.form.get(f"qty_{p['id']}", "").strip()
@@ -1349,15 +1383,16 @@ def shop_portal(slug):
                 lines.append((p["id"], p["name"], qty_val, qty_text))
 
         if not lines:
-            flash("Please enter a quantity for at least one product.", "error")
+            flash("Please add at least one product to your cart.", "error")
             con.close()
             return redirect(url_for("shop_portal", slug=slug))
 
         ts = now_ist().isoformat(timespec="seconds")
         error_msg = None
         success_msg = None
+        placed_summary = None
         with con:
-            if edit_order_id:
+            if edit_order_id and client:
                 existing = con.execute(
                     "SELECT id FROM orders WHERE id = ? AND client_id = ? AND status = 'Pending'",
                     (edit_order_id, client["id"]),
@@ -1402,7 +1437,7 @@ def shop_portal(slug):
                         INSERT INTO orders (business_id, client_id, client_name, order_date, status, source, notes, carried_forward, created_at)
                         VALUES (?, ?, ?, ?, 'Pending', 'Portal', ?, ?, ?)
                         """,
-                        (biz["id"], client["id"], client["name"], sched_date, notes, 1 if is_next_day else 0, ts),
+                        (biz["id"], client_id, client_name, sched_date, notes, 1 if is_next_day else 0, ts),
                     )
                     oid = cur.lastrowid
                     con.executemany(
@@ -1415,36 +1450,53 @@ def shop_portal(slug):
                             f"Order #{oid} placed! Scheduled for next-day delivery on {format_date_dmy(sched_date)}."
                         )
                     else:
-                        success_msg = f"Order #{oid} placed! Thank you, {client['name']}."
+                        success_msg = f"Order #{oid} placed! Thank you, {client_name}."
+                    # Build optional WhatsApp copy message
+                    wa_lines = [f"New Order #{oid} — {client_name} ({format_date_dmy(sched_date)})"]
+                    for _pid, pname, _qval, qtext in lines:
+                        wa_lines.append(f"• {pname}: {qtext}")
+                    if notes:
+                        wa_lines.append(f"Note: {notes}")
+                    wa_num = biz["whatsapp_number"] or ""
+                    wa_url = (
+                        f"https://wa.me/{wa_num}?text={urllib.parse.quote(chr(10).join(wa_lines))}"
+                        if wa_num
+                        else ""
+                    )
+                    placed_summary = {"order_id": oid, "client_name": client_name, "wa_url": wa_url}
         con.close()
         if error_msg:
             flash(error_msg[0], error_msg[1])
             return redirect(url_for("shop_portal", slug=slug))
+        if placed_summary:
+            session["last_placed_order"] = placed_summary
         flash(success_msg, "success")
         return redirect(url_for("shop_portal", slug=slug, placed="1"))
 
-    # Recent orders ONLY for this authenticated client
-    recent_orders = [
-        dict(r)
-        for r in con.execute(
-            "SELECT * FROM orders WHERE client_id = ? ORDER BY id DESC LIMIT 10",
-            (client["id"],),
-        ).fetchall()
-    ]
+    # Private order history ONLY shown if client has signed in with username/password
+    recent_orders = []
     last_order_map = {}
-    for o in recent_orders:
-        its = [
+    if client:
+        recent_orders = [
             dict(r)
-            for r in con.execute("SELECT * FROM order_items WHERE order_id = ?", (o["id"],)).fetchall()
+            for r in con.execute(
+                "SELECT * FROM orders WHERE client_id = ? ORDER BY id DESC LIMIT 10",
+                (client["id"],),
+            ).fetchall()
         ]
-        o["items"] = its
-        if not last_order_map and o["status"] != "Cancelled":
-            for it in its:
-                if it["product_id"] and it["quantity_num"]:
-                    parts = (it["quantity_text"] or "").split(" ", 1)
-                    unit_part = parts[1].strip() if len(parts) > 1 else ""
-                    qval = int(it["quantity_num"]) if float(it["quantity_num"]).is_integer() else it["quantity_num"]
-                    last_order_map[it["product_id"]] = {"qty": qval, "unit": unit_part}
+        for o in recent_orders:
+            its = [
+                dict(r)
+                for r in con.execute("SELECT * FROM order_items WHERE order_id = ?", (o["id"],)).fetchall()
+            ]
+            o["items"] = its
+            if not last_order_map and o["status"] != "Cancelled":
+                for it in its:
+                    if it["product_id"] and it["quantity_num"]:
+                        parts = (it["quantity_text"] or "").split(" ", 1)
+                        unit_part = parts[1].strip() if len(parts) > 1 else ""
+                        qval = int(it["quantity_num"]) if float(it["quantity_num"]).is_integer() else it["quantity_num"]
+                        last_order_map[it["product_id"]] = {"qty": qval, "unit": unit_part}
 
     categories = []
     for p in products_rows:
@@ -1452,6 +1504,7 @@ def shop_portal(slug):
             categories.append(p["category"])
 
     con.close()
+    last_placed = session.pop("last_placed_order", None)
     return render_template(
         "client_portal.html",
         biz=biz,
@@ -1460,6 +1513,7 @@ def shop_portal(slug):
         categories=categories,
         recent_orders=recent_orders,
         last_order_json=json.dumps(last_order_map),
+        last_placed=last_placed,
     )
 
 
