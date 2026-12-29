@@ -1,4 +1,5 @@
 """Cognit OrderFlow — Multi-Tenant B2B Ordering SaaS by Cognit AI."""
+import base64
 import functools
 import io
 import json
@@ -7,6 +8,7 @@ import time
 import urllib.parse
 from datetime import date, timedelta
 import segno
+from PIL import Image
 from flask import (
     Flask,
     abort,
@@ -82,12 +84,35 @@ def load_logged_in_business():
             g.business = biz_dict
 
 
+def product_image_url(product) -> str:
+    """Return custom product image if uploaded/set, else smart studio food photo based on product name/category."""
+    custom = (product["image_url"] if "image_url" in product.keys() else "") or ""
+    if custom.strip():
+        return custom.strip()
+    name = (product["name"] or "").lower()
+    cat = (product["category"] or "").lower()
+    if cat == "veg" or any(k in name for k in ("veg", "potato", "corn", "paneer", "cheese corn")):
+        fname = "veg.jpg"
+    elif any(k in name for k in ("wing", "lollipop", "drummer", "drumstick")):
+        fname = "wings.jpg"
+    elif any(k in name for k in ("patty", "burger", "coin")):
+        fname = "patty.jpg"
+    elif any(k in name for k in ("sausage", "frank", "salami", "ham", "bacon", "smoked", "breast")):
+        fname = "sausage.jpg"
+    elif any(k in name for k in ("kebab", "tikka", "meat ball", "meatball", "roll", "kiev")):
+        fname = "kebab.jpg"
+    else:
+        fname = "nuggets.jpg"
+    return url_for("static", filename=f"images/{fname}")
+
+
 @app.context_processor
 def inject_helpers():
     return {
         "current_business": g.get("business"),
         "format_date_dmy": format_date_dmy,
         "today_iso": today_iso(),
+        "product_image_url": product_image_url,
     }
 
 
@@ -893,6 +918,28 @@ def products():
                 f"Stock import applied: {updated_existing} existing product(s) updated, {added_new} new product(s) added.",
                 "success",
             )
+        elif action == "upload_image":
+            pid = request.form.get("product_id", type=int)
+            img_file = request.files.get("product_image")
+            if pid and img_file and img_file.filename:
+                try:
+                    im = Image.open(img_file.stream).convert("RGB")
+                    # Center-crop square and resize to 240x240 JPEG (~12 KB) stored directly in DB
+                    w, h = im.size
+                    side = min(w, h)
+                    im = im.crop(((w - side) // 2, (h - side) // 2, (w + side) // 2, (h + side) // 2))
+                    im = im.resize((240, 240), Image.Resampling.LANCZOS)
+                    out = io.BytesIO()
+                    im.save(out, format="JPEG", quality=82, optimize=True)
+                    data_uri = "data:image/jpeg;base64," + base64.b64encode(out.getvalue()).decode("ascii")
+                    with con:
+                        con.execute(
+                            "UPDATE products SET image_url = ? WHERE id = ? AND business_id = ?",
+                            (data_uri, pid, biz_id),
+                        )
+                    flash("Product photo updated!", "success")
+                except Exception:
+                    flash("Could not process that image file. Please upload a JPG, PNG, or WebP.", "error")
         elif action == "toggle":
             pid = request.form.get("product_id", type=int)
             with con:

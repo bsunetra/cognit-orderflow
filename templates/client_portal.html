@@ -91,22 +91,25 @@
         {% set out_of_stock = (p.track_stock and sq <= 0) %}
         {% set default_u = p.unit or biz.default_unit or 'box' %}
         <div class="product-row" data-name="{{ p.name|lower }}" data-title="{{ p.name }}" data-cat="{{ p.category }}" data-pid="{{ p.id }}" style="{{ 'opacity:0.55;' if out_of_stock }}">
-          <div class="product-info">
-            <div class="product-title">{{ p.name }}</div>
-            <div class="product-meta">
-              {% if p.category.lower() == 'veg' %}
-                <span class="badge badge-veg">Veg</span>
-              {% elif p.category.lower() in ('non-veg', 'nonveg') %}
-                <span class="badge badge-nonveg">Non-Veg</span>
-              {% else %}
-                <span class="badge badge-cat">{{ p.category }}</span>
-              {% endif %}
+          <div class="product-left">
+            <img class="product-thumb" src="{{ product_image_url(p) }}" alt="{{ p.name }}" loading="lazy">
+            <div class="product-info">
+              <div class="product-title">{{ p.name }}</div>
+              <div class="product-meta">
+                {% if p.category.lower() == 'veg' %}
+                  <span class="badge badge-veg">Veg</span>
+                {% elif p.category.lower() in ('non-veg', 'nonveg') %}
+                  <span class="badge badge-nonveg">Non-Veg</span>
+                {% else %}
+                  <span class="badge badge-cat">{{ p.category }}</span>
+                {% endif %}
 
-              {% if out_of_stock %}
-                <span class="badge badge-Cancelled">Out of Stock</span>
-              {% else %}
-                <span class="badge badge-Dispatched">Available</span>
-              {% endif %}
+                {% if out_of_stock %}
+                  <span class="badge badge-Cancelled">Out of Stock</span>
+                {% else %}
+                  <span class="badge badge-Dispatched">Available</span>
+                {% endif %}
+              </div>
             </div>
           </div>
 

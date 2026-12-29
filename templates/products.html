@@ -235,9 +235,15 @@
           {% set out_disp = out_q|int if out_q == out_q|int else out_q %}
           <tr class="inv-row" data-name="{{ p.name|lower }}" data-status="{{ st_key }}" style="{{ 'opacity:0.55;' if not p.active }}">
             <td>
-              <input type="text" name="name_{{ p.id }}" value="{{ p.name }}" required
-                style="min-width:210px; font-weight:600; padding:0.35rem 0.55rem;"
-                oninput="this.closest('tr').dataset.name = this.value.toLowerCase()">
+              <div style="display:flex; align-items:center; gap:0.55rem;">
+                <img src="{{ product_image_url(p) }}" alt="{{ p.name }}"
+                  style="width:42px; height:42px; border-radius:8px; object-fit:cover; border:1px solid var(--border); flex-shrink:0; cursor:pointer;"
+                  title="Click to upload a custom photo for {{ p.name }}"
+                  onclick="triggerPhotoUpload({{ p.id }})">
+                <input type="text" name="name_{{ p.id }}" value="{{ p.name }}" required
+                  style="min-width:190px; font-weight:600; padding:0.35rem 0.55rem;"
+                  oninput="this.closest('tr').dataset.name = this.value.toLowerCase()">
+              </div>
             </td>
             <td>
               {% if p.category.lower() == 'veg' %}
@@ -314,6 +320,11 @@
     <input type="hidden" name="product_id" id="row-action-pid">
     <input type="hidden" name="bulk_set_unit" id="row-action-unit">
   </form>
+  <form id="photo-upload-form" method="post" enctype="multipart/form-data" style="display:none;">
+    <input type="hidden" name="action" value="upload_image">
+    <input type="hidden" name="product_id" id="photo-upload-pid">
+    <input type="file" name="product_image" id="photo-upload-input" accept="image/*" onchange="if(this.files.length) this.form.submit()">
+  </form>
   {% else %}
     <div style="padding:2rem; text-align:center; color:var(--muted);">Your catalog is empty. Add products or import a PDF/Excel stock sheet above!</div>
   {% endif %}
@@ -322,6 +333,13 @@
 
 {% block scripts %}
 <script>
+function triggerPhotoUpload(pid) {
+  document.getElementById('photo-upload-pid').value = pid;
+  const inp = document.getElementById('photo-upload-input');
+  inp.value = '';
+  inp.click();
+}
+
 function submitRowAction(action, pid) {
   document.getElementById('row-action-type').value = action;
   document.getElementById('row-action-pid').value = pid;

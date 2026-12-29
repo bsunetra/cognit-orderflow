@@ -283,6 +283,7 @@ def init_db():
             unit TEXT DEFAULT 'kg',
             stock_qty {real_type} DEFAULT 50,
             track_stock INTEGER DEFAULT 1,
+            image_url TEXT DEFAULT '',
             active INTEGER DEFAULT 1,
             sort_order INTEGER DEFAULT 0,
             UNIQUE(business_id, name)
@@ -350,6 +351,8 @@ def init_db():
                 con.execute("ALTER TABLE products ADD COLUMN stock_qty REAL DEFAULT 50")
             if "track_stock" not in p_cols:
                 con.execute("ALTER TABLE products ADD COLUMN track_stock INTEGER DEFAULT 1")
+            if "image_url" not in p_cols:
+                con.execute("ALTER TABLE products ADD COLUMN image_url TEXT DEFAULT ''")
 
             b_cols = {r["name"] for r in con.execute("PRAGMA table_info(businesses)").fetchall()}
             if "order_cutoff_hour" not in b_cols:
@@ -369,6 +372,7 @@ def init_db():
         else:
             con.execute("ALTER TABLE products ADD COLUMN IF NOT EXISTS stock_qty DOUBLE PRECISION DEFAULT 50")
             con.execute("ALTER TABLE products ADD COLUMN IF NOT EXISTS track_stock INTEGER DEFAULT 1")
+            con.execute("ALTER TABLE products ADD COLUMN IF NOT EXISTS image_url TEXT DEFAULT ''")
             con.execute("ALTER TABLE businesses ADD COLUMN IF NOT EXISTS order_cutoff_hour INTEGER DEFAULT 18")
             con.execute("ALTER TABLE orders ADD COLUMN IF NOT EXISTS carried_forward INTEGER DEFAULT 0")
             con.execute("ALTER TABLE orders ADD COLUMN IF NOT EXISTS delivered_at TEXT DEFAULT ''")
