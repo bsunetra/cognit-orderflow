@@ -110,13 +110,20 @@ def run_tests():
     assert r.status_code == 200 and b"__TestClient__" in r.data and b"Available" in r.data
     assert b"Available: 20" not in r.data
 
-    # 6. Ordering more than available stock is blocked WITHOUT revealing exact count
+    # 6. Ordering even when quantity exceeds warehouse stock is ALLOWED (admin informs client manually)
+    assert b"Out of Stock" not in r.data
     r = shop.post(
         "/shop/sunetra-exim",
-        data={f"qty_{prod_id}": "25", f"unit_{prod_id}": "box", "notes": "Too big"},
+        data={f"qty_{prod_id}": "25", f"unit_{prod_id}": "box", "notes": "Large order"},
         follow_redirects=True,
     )
-    assert r.status_code == 200 and b"currently unavailable" in r.data and b"only 20" not in r.data
+    assert r.status_code == 200 and b"Order #" in r.data
+    con = get_db()
+    assert con.execute("SELECT stock_qty FROM products WHERE id = ?", (prod_id,)).fetchone()["stock_qty"] == 0
+    with con:
+        con.execute("DELETE FROM orders WHERE notes = 'Large order'")
+        con.execute("UPDATE products SET stock_qty = 20 WHERE id = ?", (prod_id,))
+    con.close()
 
     # 7. Ordering 7 box succeeds & deducts stock to 13
     r = shop.post(

@@ -1452,24 +1452,7 @@ def shop_portal(slug):
                     restore_order_stock(con, edit_order_id)
 
             if not error_msg:
-                stock_errors = []
-                for pid, pname, qval, _qtext in lines:
-                    prow = con.execute(
-                        "SELECT stock_qty, track_stock, unit FROM products WHERE id = ?", (pid,)
-                    ).fetchone()
-                    if prow and prow["track_stock"] and qval > float(prow["stock_qty"] or 0):
-                        stock_errors.append(pname)
-
-                if stock_errors:
-                    if edit_order_id:
-                        deduct_order_stock(con, edit_order_id)
-                    error_msg = (
-                        "Requested quantity is currently unavailable for: "
-                        + ", ".join(stock_errors)
-                        + ". Please reduce the quantity or contact us.",
-                        "error",
-                    )
-                elif edit_order_id:
+                if edit_order_id:
                     con.execute("UPDATE orders SET notes = ? WHERE id = ?", (notes, edit_order_id))
                     con.execute("DELETE FROM order_items WHERE order_id = ?", (edit_order_id,))
                     con.executemany(

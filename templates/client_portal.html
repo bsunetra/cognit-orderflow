@@ -87,10 +87,8 @@
 
       <div id="product-list">
         {% for p in products %}
-        {% set sq = p.stock_qty or 0 %}
-        {% set out_of_stock = (p.track_stock and sq <= 0) %}
         {% set default_u = p.unit or biz.default_unit or 'box' %}
-        <div class="product-row" data-name="{{ p.name|lower }}" data-title="{{ p.name }}" data-cat="{{ p.category }}" data-pid="{{ p.id }}" style="{{ 'opacity:0.55;' if out_of_stock }}">
+        <div class="product-row" data-name="{{ p.name|lower }}" data-title="{{ p.name }}" data-cat="{{ p.category }}" data-pid="{{ p.id }}">
           <div class="product-left">
             <img class="product-thumb" src="{{ product_image_url(p) }}" alt="{{ p.name }}" loading="lazy">
             <div class="product-info">
@@ -103,37 +101,28 @@
                 {% else %}
                   <span class="badge badge-cat">{{ p.category }}</span>
                 {% endif %}
-
-                {% if out_of_stock %}
-                  <span class="badge badge-Cancelled">Out of Stock</span>
-                {% else %}
-                  <span class="badge badge-Dispatched">Available</span>
-                {% endif %}
+                <span class="badge badge-Dispatched">Available</span>
               </div>
             </div>
           </div>
 
-          {% if out_of_stock %}
-            <span style="font-size:0.8rem; color:var(--muted); font-weight:600;">Unavailable</span>
-          {% else %}
-            <div class="stepper">
-              <button type="button" id="add_btn_{{ p.id }}" class="btn btn-primary btn-sm" onclick="quickAdd({{ p.id }})" style="min-width:76px;">+ Add</button>
-              <div id="ctrl_{{ p.id }}" style="display:none; align-items:center; gap:0.25rem;">
-                <button type="button" class="step-btn" onclick="stepQty({{ p.id }}, -1)" aria-label="Decrease">−</button>
-                <input type="number" class="qty-input" id="qty_{{ p.id }}" name="qty_{{ p.id }}" min="0" max="9999" step="any" inputmode="decimal" placeholder="0" oninput="updateSummary()">
-                <button type="button" class="step-btn" onclick="stepQty({{ p.id }}, 1)" aria-label="Increase">+</button>
-                <select class="unit-select" id="unit_{{ p.id }}" name="unit_{{ p.id }}" aria-label="Unit" onchange="updateSummary()">
-                  {% set unit_opts = ['box', 'kg', 'packs', 'carton', 'pcs'] %}
-                  {% if default_u not in unit_opts %}
-                    <option value="{{ default_u }}" selected>{{ default_u }}</option>
-                  {% endif %}
-                  {% for u in unit_opts %}
-                    <option value="{{ u }}" {{ 'selected' if default_u == u }}>{{ u }}</option>
-                  {% endfor %}
-                </select>
-              </div>
+          <div class="stepper">
+            <button type="button" id="add_btn_{{ p.id }}" class="btn btn-primary btn-sm" onclick="quickAdd({{ p.id }})" style="min-width:76px;">+ Add</button>
+            <div id="ctrl_{{ p.id }}" style="display:none; align-items:center; gap:0.25rem;">
+              <button type="button" class="step-btn" onclick="stepQty({{ p.id }}, -1)" aria-label="Decrease">−</button>
+              <input type="number" class="qty-input" id="qty_{{ p.id }}" name="qty_{{ p.id }}" min="0" max="9999" step="any" inputmode="decimal" placeholder="0" oninput="updateSummary()">
+              <button type="button" class="step-btn" onclick="stepQty({{ p.id }}, 1)" aria-label="Increase">+</button>
+              <select class="unit-select" id="unit_{{ p.id }}" name="unit_{{ p.id }}" aria-label="Unit" onchange="updateSummary()">
+                {% set unit_opts = ['box', 'kg', 'packs', 'carton', 'pcs'] %}
+                {% if default_u not in unit_opts %}
+                  <option value="{{ default_u }}" selected>{{ default_u }}</option>
+                {% endif %}
+                {% for u in unit_opts %}
+                  <option value="{{ u }}" {{ 'selected' if default_u == u }}>{{ u }}</option>
+                {% endfor %}
+              </select>
             </div>
-          {% endif %}
+          </div>
         </div>
         {% endfor %}
       </div>
