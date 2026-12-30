@@ -45,6 +45,33 @@ SUNETRA_NONVEG = [
     "Chicken Breaded Roll",
 ]
 
+FRUITIFY_PRODUCTS = [
+    # Cold Coffee
+    ("Fruitify Cold Coffee - Classic", "Fruitify - Cold Coffee", "/static/images/fruitify/fruitify-cold-coffee-classic.jpg"),
+    ("Fruitify Cold Coffee - French Vanilla", "Fruitify - Cold Coffee", "/static/images/fruitify/fruitify-cold-coffee-french-vanilla.jpg"),
+    ("Fruitify Cold Coffee - Hazelnut", "Fruitify - Cold Coffee", "/static/images/fruitify/fruitify-cold-coffee-hazelnut.jpg"),
+    ("Fruitify Cold Coffee - Belgium Chocolate", "Fruitify - Cold Coffee", "/static/images/fruitify/fruitify-cold-coffee-belgium-chocolate.jpg"),
+    # Daily Delights
+    ("Fruitify Juice - Watermelon", "Fruitify - Daily Delights", "/static/images/fruitify/fruitify-juice-watermelon.jpg"),
+    ("Fruitify Juice - Muskmelon", "Fruitify - Daily Delights", "/static/images/fruitify/fruitify-juice-muskmelon.jpg"),
+    ("Fruitify Juice - Pineapple", "Fruitify - Daily Delights", "/static/images/fruitify/fruitify-juice-pineapple.jpg"),
+    ("Fruitify Juice - Papaya", "Fruitify - Daily Delights", "/static/images/fruitify/fruitify-juice-papaya.jpg"),
+    ("Fruitify Juice - Guava", "Fruitify - Daily Delights", "/static/images/fruitify/fruitify-juice-guava.jpg"),
+    # Exotic
+    ("Fruitify Exotic - Mango", "Fruitify - Exotic", "/static/images/fruitify/fruitify-exotic-mango.jpg"),
+    ("Fruitify Exotic - Chikoo", "Fruitify - Exotic", "/static/images/fruitify/fruitify-exotic-chikoo.jpg"),
+    ("Fruitify Exotic - Custard Apple / Sitaphal", "Fruitify - Exotic", "/static/images/fruitify/fruitify-exotic-custard-apple-sitaphal.jpg"),
+    ("Fruitify Exotic - Jackfruit", "Fruitify - Exotic", "/static/images/fruitify/fruitify-exotic-jackfruit.jpg"),
+    ("Fruitify Exotic - Jamun", "Fruitify - Exotic", "/static/images/fruitify/fruitify-exotic-jamun.jpg"),
+    ("Fruitify Exotic - Strawberry", "Fruitify - Exotic", "/static/images/fruitify/fruitify-exotic-strawberry.jpg"),
+    # Milkshake
+    ("Fruitify Milkshake - Mango", "Fruitify - Milkshake", "/static/images/fruitify/fruitify-milkshake-mango.jpg"),
+    ("Fruitify Milkshake - Chikoo", "Fruitify - Milkshake", "/static/images/fruitify/fruitify-milkshake-chikoo.jpg"),
+    ("Fruitify Milkshake - Custard Apple / Sitaphal", "Fruitify - Milkshake", "/static/images/fruitify/fruitify-milkshake-custard-apple-sitaphal.jpg"),
+    ("Fruitify Milkshake - Jackfruit", "Fruitify - Milkshake", "/static/images/fruitify/fruitify-milkshake-jackfruit.jpg"),
+    ("Fruitify Milkshake - Strawberry", "Fruitify - Milkshake", "/static/images/fruitify/fruitify-milkshake-strawberry.jpg"),
+]
+
 
 def _database_url() -> str:
     url = os.environ.get("DATABASE_URL", "").strip()
@@ -419,9 +446,22 @@ def deduct_order_stock(con, order_id: int):
 
 def seed_sunetra_exim(con):
     existing = con.execute(
-        "SELECT id FROM businesses WHERE email = ?", ("admin@sunetraexim.com",)
+        "SELECT id, default_unit FROM businesses WHERE email = ?", ("admin@sunetraexim.com",)
     ).fetchone()
     if existing:
+        biz_id = existing["id"]
+        biz_unit = existing["default_unit"] or "box"
+        # Ensure all 20 Fruitify products are added to existing Sunetra Exim workspace without touching existing stock
+        with con:
+            for idx, (fname, fcat, fimg) in enumerate(FRUITIFY_PRODUCTS):
+                con.execute(
+                    """
+                    INSERT INTO products (business_id, name, category, unit, stock_qty, track_stock, image_url, active, sort_order)
+                    VALUES (?, ?, ?, ?, 0, 1, ?, 1, ?)
+                    ON CONFLICT (business_id, name) DO NOTHING
+                    """,
+                    (biz_id, fname, fcat, biz_unit, fimg, 100 + idx),
+                )
         return
 
     ts = now_ist().isoformat(timespec="seconds")
@@ -437,7 +477,7 @@ def seed_sunetra_exim(con):
                 "admin@sunetraexim.com",
                 generate_password_hash("sunetra123"),
                 "919840000000",
-                "kg",
+                "box",
                 "#0f766e",
                 "Pilot",
                 ts,
@@ -446,15 +486,19 @@ def seed_sunetra_exim(con):
         biz_id = cur.lastrowid
 
         products = [
-            (biz_id, name, "Non-Veg", "kg", 40 if i % 7 != 0 else 5, 1, 1, i)
+            (biz_id, name, "Non-Veg", "box", 40 if i % 7 != 0 else 5, 1, "", 1, i)
             for i, name in enumerate(SUNETRA_NONVEG)
         ]
         products += [
-            (biz_id, name, "Veg", "kg", 30 if i != 2 else 0, 1, 1, len(SUNETRA_NONVEG) + i)
+            (biz_id, name, "Veg", "box", 30 if i != 2 else 0, 1, "", 1, len(SUNETRA_NONVEG) + i)
             for i, name in enumerate(SUNETRA_VEG)
         ]
+        products += [
+            (biz_id, fname, fcat, "box", 20, 1, fimg, 1, 100 + idx)
+            for idx, (fname, fcat, fimg) in enumerate(FRUITIFY_PRODUCTS)
+        ]
         con.executemany(
-            "INSERT INTO products (business_id, name, category, unit, stock_qty, track_stock, active, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO products (business_id, name, category, unit, stock_qty, track_stock, image_url, active, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             products,
         )
 
